@@ -3,7 +3,28 @@ import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'browser_tab.dart';
+import 'settings_page.dart';
 import 'store.dart';
+import 'widgets.dart';
+
+const _incognitoBg = Color(0xFF2B2740);
+
+class _Sug {
+  final IconData icon;
+  final String title;
+  final String sub;
+  final String target;
+  const _Sug(this.icon, this.title, this.sub, this.target);
+}
+
+class _Act {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool active;
+  final bool enabled;
+  const _Act(this.icon, this.label, this.onTap, {this.active = false, this.enabled = true});
+}
 
 class BrowserPage extends StatefulWidget {
   const BrowserPage({super.key});
@@ -18,59 +39,129 @@ class _BrowserPageState extends State<BrowserPage> {
   int _nextId = 1;
   final _addr = TextEditingController();
   final _addrFocus = FocusNode();
+  final _findCtl = TextEditingController();
+  bool _finding = false;
+  String _sig = '';
 
   BrowserTab get tab => _tabs[_current];
 
   @override
   void initState() {
     super.initState();
-    _newTab();
-    _addrFocus.addListener(() {
-      if (_addrFocus.hasFocus) {
-        _addr.selection = TextSelection(baseOffset: 0, extentOffset: _addr.text.length);
-      } else {
-        _syncAddr();
-      }
+    _addr.addListener(() {
+      if (_addrFocus.hasFocus && mounted) setState(() {});
     });
+    _addrFocus.addListener(_onFocus);
+
+    final saved = Store.savedTabs;
+    if (saved.isEmpty) {
+      _newTab();
+    } else {
+      for (final u in saved.take(10)) {
+        _tabs.add(BrowserTab(_nextId++,
+            onChanged: _refresh, onMessage: _snack, restoreUrl: u));
+      }
+      _current = Store.savedIndex.clamp(0, _tabs.length - 1).toInt();
+      tab.ensureLoaded();
+      _syncAddr();
+    }
   }
 
   @override
   void dispose() {
     _addr.dispose();
     _addrFocus.dispose();
+    _findCtl.dispose();
     super.dispose();
   }
 
-  void _refresh() {
-    if (!mounted) return;
-    setState(() {});
-    _syncAddr();
+  // ---------- State helpers ----------
+  void _onFocus() {
+    if (_addrFocus.hasFocus) {
+      _addr.text = tab.isHome ? '' : tab.url;
+      _addr.selection = TextSelection(baseOffset: 0, extentOffset: _addr.text.length);
+    } else {
+      _syncAddr();
+    }
+    if (mounted) setState(() {});
+  }
+
+  String _pretty(String url) {
+    final u = Uri.tryParse(url);
+    if (u == null || u.host.isEmpty) return url;
+    return hostOf(url);
   }
 
   void _syncAddr() {
-    if (_addrFocus.hasFocus) return;
-    _addr.text = tab.isHome ? '' : tab.url;
+    if (_addrFocus.hasFocus || _tabs.isEmpty) return;
+    _addr.text = tab.isHome ? '' : _pretty(tab.url);
   }
 
-  void _newTab({String? url}) {
-    final t = BrowserTab(_nextId++, onChanged: _refresh, initialUrl: url);
+  void _refresh() {
+    if (!mounted || _tabs.isEmpty) return;
+    setState(() {});
+    _syncAddr();
+    final sig = '${_tabs.map((t) => t.incognito ? '' : t.url).join('|')}#$_current';
+    if (sig != _sig) {
+      _sig = sig;
+      _persist();
+    }
+  }
+
+  void _persist() {
+    final list = _tabs.where((t) => !t.incognito).toList();
+    if (list.isEmpty) {
+      Store.saveTabs([], 0);
+      return;
+    }
+    var idx = list.indexOf(tab);
+    if (idx < 0) idx = 0;
+    Store.saveTabs(list.map((t) => t.isHome ? '' : t.url).toList(), idx);
+  }
+
+  void _snack(String m) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(m), duration: const Duration(seconds: 2)));
+  }
+
+  // ---------- Tab ----------
+  void _newTab({String? url, bool incognito = false}) {
+    final t = BrowserTab(_nextId++,
+        onChanged: _refresh, onMessage: _snack, incognito: incognito, initialUrl: url);
     setState(() {
       _tabs.add(t);
       _current = _tabs.length - 1;
     });
     _syncAddr();
+    _persist();
+  }
+
+  void _select(int i) {
+    setState(() => _current = i);
+    tab.ensureLoaded();
+    _syncAddr();
+    _persist();
   }
 
   void _closeTab(int i) {
     if (_tabs.length == 1) {
-      _tabs[0].goHome();
+      _tabs.clear();
+      _newTab();
       return;
     }
     setState(() {
       _tabs.removeAt(i);
-      if (_current >= _tabs.length) _current = _tabs.length - 1;
+      if (i < _current) {
+        _current--;
+      } else if (_current >= _tabs.length) {
+        _current = _tabs.length - 1;
+      }
     });
+    tab.ensureLoaded();
     _syncAddr();
+    _persist();
   }
 
   void _submit(String v) {
@@ -79,10 +170,19 @@ class _BrowserPageState extends State<BrowserPage> {
   }
 
   Future<void> _onBack() async {
-    if (!tab.isHome && await tab.controller.canGoBack()) {
-      await tab.controller.goBack();
-    } else if (!tab.isHome) {
-      tab.goHome();
+    if (_addrFocus.hasFocus) {
+      _addrFocus.unfocus();
+      return;
+    }
+    if (_finding) {
+      _closeFind();
+      return;
+    }
+    final t = tab;
+    if (!t.isHome && await t.controller.canGoBack()) {
+      await t.controller.goBack();
+    } else if (!t.isHome) {
+      t.goHome();
     } else if (_tabs.length > 1) {
       _closeTab(_current);
     } else {
@@ -90,92 +190,212 @@ class _BrowserPageState extends State<BrowserPage> {
     }
   }
 
-  void _snack(String m) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(m), duration: const Duration(seconds: 2)));
+  // ---------- Cari di halaman ----------
+  void _openFind() {
+    setState(() => _finding = true);
   }
 
+  void _closeFind() {
+    tab.clearFind();
+    _findCtl.clear();
+    setState(() => _finding = false);
+  }
+
+  // ---------- Build ----------
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _onBack();
-      },
-      child: Scaffold(
-        body: SafeArea(
-          child: Column(
-            children: [
-              _buildAddressBar(cs),
-              SizedBox(
-                height: 3,
-                child: (tab.loading && !tab.isHome)
-                    ? LinearProgressIndicator(value: tab.progress / 100)
-                    : const SizedBox.shrink(),
-              ),
-              Expanded(
-                child: IndexedStack(
-                  index: _current,
-                  children: [
-                    for (final t in _tabs)
-                      t.isHome
-                          ? _HomeView(onOpen: (u) => t.open(u))
-                          : WebViewWidget(
-                              key: ValueKey('wv_${t.id}'),
-                              controller: t.controller,
-                            ),
-                  ],
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final t = tab;
+    final showSug = _addrFocus.hasFocus && _addr.text.trim().isNotEmpty;
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+        systemNavigationBarColor: cs.surface,
+        systemNavigationBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+      ),
+      child: PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _onBack();
+        },
+        child: Scaffold(
+          backgroundColor: cs.surface,
+          body: SafeArea(
+            child: Column(
+              children: [
+                _topBar(cs, t),
+                SizedBox(
+                  height: 3,
+                  child: (t.loading && !t.isHome)
+                      ? LinearProgressIndicator(
+                          value: t.progress / 100,
+                          minHeight: 3,
+                          backgroundColor: Colors.transparent,
+                        )
+                      : null,
                 ),
-              ),
-              _buildBottomBar(cs),
-            ],
+                if (_finding) _findBar(cs, t),
+                Expanded(
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: IndexedStack(
+                          index: _current,
+                          children: [for (final x in _tabs) _body(x)],
+                        ),
+                      ),
+                      if (showSug) Positioned.fill(child: _suggestions(cs)),
+                    ],
+                  ),
+                ),
+                _bottomBar(cs, t),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _buildAddressBar(ColorScheme cs) {
-    final secure = tab.url.startsWith('https://');
+  Widget _body(BrowserTab t) {
+    return Stack(
+      children: [
+        if (t.isHome)
+          Positioned.fill(
+            child: HomeView(
+              incognito: t.incognito,
+              onOpen: (u) => t.open(u),
+              onSearchTap: () => _addrFocus.requestFocus(),
+            ),
+          )
+        else
+          Positioned.fill(
+            child: WebViewWidget(key: ValueKey('wv_${t.id}'), controller: t.controller),
+          ),
+        if (t.hasError)
+          Positioned.fill(
+            child: ErrorView(message: t.errorText, onRetry: t.reloadPage),
+          ),
+      ],
+    );
+  }
+
+  // ---------- Top bar ----------
+  Widget _topBar(ColorScheme cs, BrowserTab t) {
+    final inc = t.incognito;
+    final bg = inc ? _incognitoBg : cs.surfaceContainerHigh;
+    final fg = inc ? Colors.white : cs.onSurface;
+    final secure = t.url.startsWith('https://');
+    final marked = !t.isHome && Store.isBookmarked(t.url);
+    final typing = _addrFocus.hasFocus;
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
       child: Container(
-        height: 46,
-        decoration: BoxDecoration(
-          color: cs.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(24),
-        ),
+        height: 50,
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(26)),
         child: Row(
           children: [
-            Padding(
-              padding: const EdgeInsets.only(left: 14, right: 6),
-              child: Icon(
-                tab.isHome ? Icons.search : (secure ? Icons.lock_outline : Icons.lock_open),
-                size: 18,
-                color: cs.onSurfaceVariant,
-              ),
+            const SizedBox(width: 14),
+            Icon(
+              t.isHome
+                  ? (inc ? Icons.visibility_off_outlined : Icons.search_rounded)
+                  : (secure ? Icons.lock_outline_rounded : Icons.warning_amber_rounded),
+              size: 18,
+              color: (!t.isHome && !secure) ? Colors.orange : fg.withValues(alpha: .7),
             ),
+            const SizedBox(width: 8),
             Expanded(
               child: TextField(
                 controller: _addr,
                 focusNode: _addrFocus,
+                style: TextStyle(color: fg, fontSize: 15),
+                cursorColor: fg,
                 keyboardType: TextInputType.url,
                 textInputAction: TextInputAction.go,
                 onSubmitted: _submit,
+                decoration: InputDecoration(
+                  hintText: inc ? 'Penelusuran privat' : 'Cari atau ketik alamat web',
+                  hintStyle: TextStyle(color: fg.withValues(alpha: .5)),
+                  border: InputBorder.none,
+                  isDense: true,
+                ),
+              ),
+            ),
+            if (typing && _addr.text.isNotEmpty)
+              IconButton(
+                icon: Icon(Icons.close_rounded, size: 20, color: fg),
+                onPressed: () => _addr.clear(),
+              )
+            else if (!t.isHome && !typing) ...[
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  marked ? Icons.star_rounded : Icons.star_border_rounded,
+                  color: marked ? Colors.amber : fg,
+                ),
+                onPressed: () async {
+                  final added = await Store.toggleBookmark(t.title, t.url);
+                  _snack(added ? 'Bookmark ditambahkan' : 'Bookmark dihapus');
+                  setState(() {});
+                },
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(t.loading ? Icons.close_rounded : Icons.refresh_rounded,
+                    size: 22, color: fg),
+                onPressed: () => t.loading ? t.stop() : t.reloadPage(),
+              ),
+            ] else
+              const SizedBox(width: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _findBar(ColorScheme cs, BrowserTab t) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      child: Container(
+        height: 46,
+        decoration: BoxDecoration(
+          color: cs.secondaryContainer,
+          borderRadius: BorderRadius.circular(23),
+        ),
+        child: Row(
+          children: [
+            const SizedBox(width: 16),
+            Expanded(
+              child: TextField(
+                controller: _findCtl,
+                autofocus: true,
+                textInputAction: TextInputAction.search,
+                onSubmitted: (v) => t.find(v),
                 decoration: const InputDecoration(
-                  hintText: 'Cari atau ketik alamat web',
+                  hintText: 'Cari di halaman',
                   border: InputBorder.none,
                   isDense: true,
                 ),
               ),
             ),
             IconButton(
-              icon: Icon(tab.loading ? Icons.close : Icons.refresh, size: 20),
-              onPressed: tab.isHome
-                  ? null
-                  : () => tab.loading ? tab.controller.loadRequest(Uri.parse('about:blank')) : tab.controller.reload(),
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.keyboard_arrow_up_rounded),
+              onPressed: () => t.find(_findCtl.text, backwards: true),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.keyboard_arrow_down_rounded),
+              onPressed: () => t.find(_findCtl.text),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.close_rounded),
+              onPressed: _closeFind,
             ),
           ],
         ),
@@ -183,41 +403,104 @@ class _BrowserPageState extends State<BrowserPage> {
     );
   }
 
-  Widget _buildBottomBar(ColorScheme cs) {
-    return Container(
-      decoration: BoxDecoration(
-        color: cs.surface,
-        border: Border(top: BorderSide(color: cs.outlineVariant.withOpacity(.5))),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceAround,
+  // ---------- Saran pencarian ----------
+  Widget _suggestions(ColorScheme cs) {
+    final q = _addr.text.trim();
+    final ql = q.toLowerCase();
+    final list = <_Sug>[
+      BrowserTab.isSearch(q)
+          ? _Sug(Icons.search_rounded, q, 'Cari di ${Store.engineName}', q)
+          : _Sug(Icons.language_rounded, q, 'Buka alamat', q),
+    ];
+    final seen = <String>{};
+    final pool = <(Entry, bool)>[
+      for (final e in Store.bookmarks) (e, true),
+      for (final e in Store.history) (e, false),
+    ];
+    for (final p in pool) {
+      final e = p.$1;
+      if (list.length >= 7) break;
+      if (!(e.url.toLowerCase().contains(ql) || e.title.toLowerCase().contains(ql))) continue;
+      if (!seen.add(e.url)) continue;
+      list.add(_Sug(p.$2 ? Icons.star_rounded : Icons.history_rounded,
+          e.title.isEmpty ? e.url : e.title, e.host, e.url));
+    }
+    return Material(
+      color: cs.surface,
+      child: ListView(
+        padding: const EdgeInsets.symmetric(vertical: 8),
         children: [
-          IconButton(
-            icon: const Icon(Icons.arrow_back),
-            onPressed: (!tab.isHome && tab.canBack) ? () => tab.controller.goBack() : null,
-          ),
-          IconButton(
-            icon: const Icon(Icons.arrow_forward),
-            onPressed: (!tab.isHome && tab.canForward) ? () => tab.controller.goForward() : null,
-          ),
-          IconButton(icon: const Icon(Icons.home_outlined), onPressed: tab.goHome),
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: _showTabs,
-            child: Container(
-              width: 28,
-              height: 28,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                border: Border.all(color: cs.onSurface, width: 2),
-                borderRadius: BorderRadius.circular(7),
+          for (final s in list)
+            ListTile(
+              leading: Icon(s.icon, color: cs.onSurfaceVariant),
+              title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: Text(s.sub, maxLines: 1, overflow: TextOverflow.ellipsis),
+              trailing: IconButton(
+                icon: const Icon(Icons.north_west_rounded, size: 18),
+                onPressed: () {
+                  _addr.text = s.target;
+                  _addr.selection = TextSelection.collapsed(offset: s.target.length);
+                },
               ),
-              child: Text('${_tabs.length}',
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+              onTap: () => _submit(s.target),
             ),
-          ),
-          IconButton(icon: const Icon(Icons.more_vert), onPressed: _showMenu),
         ],
+      ),
+    );
+  }
+
+  // ---------- Bottom bar ----------
+  Widget _bottomBar(ColorScheme cs, BrowserTab t) {
+    final inc = t.incognito;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+      child: Material(
+        elevation: 3,
+        color: cs.surfaceContainer,
+        borderRadius: BorderRadius.circular(28),
+        child: SizedBox(
+          height: 56,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: [
+              IconButton(
+                icon: const Icon(Icons.arrow_back_rounded),
+                onPressed: (!t.isHome && t.canBack) ? () => t.controller.goBack() : null,
+              ),
+              IconButton(
+                icon: const Icon(Icons.arrow_forward_rounded),
+                onPressed: (!t.isHome && t.canForward) ? () => t.controller.goForward() : null,
+              ),
+              IconButton(
+                icon: const Icon(Icons.home_rounded),
+                onPressed: t.isHome ? null : t.goHome,
+              ),
+              InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: _showTabs,
+                child: Container(
+                  width: 30,
+                  height: 30,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: inc ? _incognitoBg : null,
+                    border: Border.all(color: inc ? _incognitoBg : cs.onSurface, width: 2),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Text(
+                    '${_tabs.length}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: inc ? Colors.white : cs.onSurface,
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(icon: const Icon(Icons.apps_rounded), onPressed: _showMenu),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -229,157 +512,174 @@ class _BrowserPageState extends State<BrowserPage> {
       isScrollControlled: true,
       showDragHandle: true,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) => SafeArea(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * .7),
+        builder: (ctx, setSheet) {
+          return SizedBox(
+            height: MediaQuery.of(ctx).size.height * .8,
             child: Column(
-              mainAxisSize: MainAxisSize.min,
               children: [
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
                   child: Row(
                     children: [
                       Text('${_tabs.length} tab',
-                          style: Theme.of(ctx).textTheme.titleMedium),
+                          style: Theme.of(ctx)
+                              .textTheme
+                              .titleLarge
+                              ?.copyWith(fontWeight: FontWeight.w700)),
                       const Spacer(),
-                      FilledButton.tonalIcon(
+                      IconButton(
+                        tooltip: 'Tutup semua tab',
+                        icon: const Icon(Icons.delete_sweep_outlined),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _tabs.clear();
+                          _newTab();
+                        },
+                      ),
+                      IconButton.filledTonal(
+                        tooltip: 'Tab privat',
+                        icon: const Icon(Icons.visibility_off_outlined),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _newTab(incognito: true);
+                        },
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton.icon(
+                        icon: const Icon(Icons.add_rounded),
+                        label: const Text('Baru'),
                         onPressed: () {
                           Navigator.pop(ctx);
                           _newTab();
                         },
-                        icon: const Icon(Icons.add),
-                        label: const Text('Tab baru'),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 8),
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
+                Expanded(
+                  child: GridView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 2,
+                      mainAxisSpacing: 12,
+                      crossAxisSpacing: 12,
+                      childAspectRatio: 1.1,
+                    ),
                     itemCount: _tabs.length,
-                    itemBuilder: (_, i) {
-                      final t = _tabs[i];
-                      return ListTile(
-                        selected: i == _current,
-                        leading: const Icon(Icons.public),
-                        title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: Text(t.isHome ? 'Beranda' : t.url,
-                            maxLines: 1, overflow: TextOverflow.ellipsis),
-                        trailing: IconButton(
-                          icon: const Icon(Icons.close),
-                          onPressed: () {
-                            _closeTab(i);
-                            if (_tabs.isEmpty) return;
-                            setSheet(() {});
-                          },
-                        ),
-                        onTap: () {
-                          setState(() => _current = i);
-                          _syncAddr();
-                          Navigator.pop(ctx);
-                        },
-                      );
-                    },
+                    itemBuilder: (_, i) => _TabCard(
+                      tab: _tabs[i],
+                      selected: i == _current,
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        _select(i);
+                      },
+                      onClose: () {
+                        _closeTab(i);
+                        setSheet(() {});
+                      },
+                    ),
                   ),
                 ),
               ],
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
 
   // ---------- Menu ----------
   void _showMenu() {
-    final marked = Store.isBookmarked(tab.url);
+    final t = tab;
+    final marked = !t.isHome && Store.isBookmarked(t.url);
+    final inPage = !t.isHome;
+
     showModalBottomSheet(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _item(ctx, Icons.add_box_outlined, 'Tab baru', () => _newTab()),
-              if (!tab.isHome) ...[
-                _item(ctx, marked ? Icons.star : Icons.star_border,
-                    marked ? 'Hapus bookmark' : 'Tambah bookmark', () async {
-                  final added = await Store.toggleBookmark(tab.title, tab.url);
-                  _snack(added ? 'Bookmark ditambahkan' : 'Bookmark dihapus');
-                }),
-                _item(ctx, Icons.share_outlined, 'Bagikan', () => Share.share(tab.url)),
-                _item(ctx, Icons.copy, 'Salin link', () {
-                  Clipboard.setData(ClipboardData(text: tab.url));
-                  _snack('Link disalin');
-                }),
+      builder: (ctx) {
+        final items = <_Act>[
+          _Act(Icons.add_box_outlined, 'Tab baru', () => _newTab()),
+          _Act(Icons.visibility_off_outlined, 'Tab privat', () => _newTab(incognito: true)),
+          _Act(marked ? Icons.star_rounded : Icons.star_border_rounded,
+              marked ? 'Hapus bookmark' : 'Bookmark', () async {
+            final added = await Store.toggleBookmark(t.title, t.url);
+            _snack(added ? 'Bookmark ditambahkan' : 'Bookmark dihapus');
+            if (mounted) setState(() {});
+          }, active: marked, enabled: inPage),
+          _Act(Icons.bookmarks_outlined, 'Daftar bookmark', () => _showList('Bookmark', true)),
+          _Act(Icons.history_rounded, 'Riwayat', () => _showList('Riwayat', false)),
+          _Act(Icons.find_in_page_outlined, 'Cari di halaman', _openFind, enabled: inPage),
+          _Act(Icons.desktop_windows_outlined, 'Mode desktop', () => t.setDesktop(!t.desktop),
+              active: t.desktop),
+          _Act(Icons.share_outlined, 'Bagikan', () => Share.share(t.url), enabled: inPage),
+          _Act(Icons.link_rounded, 'Salin link', () {
+            Clipboard.setData(ClipboardData(text: t.url));
+            _snack('Link disalin');
+          }, enabled: inPage),
+          _Act(Icons.contrast, 'Web gelap', () {
+            Store.setWebDark(!Store.webDark);
+            if (inPage) t.reloadPage();
+          }, active: Store.webDark),
+          _Act(Icons.shield_outlined, 'Blokir iklan', () {
+            Store.setAdBlock(!Store.adBlock);
+            if (inPage) t.reloadPage();
+          }, active: Store.adBlock),
+          _Act(Icons.settings_outlined, 'Pengaturan', _openSettings),
+        ];
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: GridView.count(
+              crossAxisCount: 4,
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              childAspectRatio: .8,
+              mainAxisSpacing: 8,
+              children: [
+                for (final a in items)
+                  _MenuTile(
+                    a,
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      a.onTap();
+                    },
+                  ),
               ],
-              _item(ctx, Icons.bookmarks_outlined, 'Bookmark', () => _showList('Bookmark', true)),
-              _item(ctx, Icons.history, 'Riwayat', () => _showList('Riwayat', false)),
-              SwitchListTile(
-                secondary: const Icon(Icons.desktop_windows_outlined),
-                title: const Text('Mode desktop'),
-                value: tab.desktop,
-                onChanged: (v) {
-                  Navigator.pop(ctx);
-                  tab.setDesktop(v);
-                },
-              ),
-              ValueListenableBuilder<bool>(
-                valueListenable: Store.dark,
-                builder: (_, d, __) => SwitchListTile(
-                  secondary: const Icon(Icons.dark_mode_outlined),
-                  title: const Text('Mode gelap'),
-                  value: d,
-                  onChanged: Store.setDark,
-                ),
-              ),
-              _item(ctx, Icons.travel_explore, 'Mesin pencari: ${Store.engineName}', _pickEngine),
-              _item(ctx, Icons.cleaning_services_outlined, 'Hapus cache & cookie', () async {
-                await tab.controller.clearCache();
-                await tab.controller.clearLocalStorage();
-                await WebViewCookieManager().clearCookies();
-                _snack('Cache & cookie dibersihkan');
-              }),
-              const SizedBox(height: 8),
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
-  Widget _item(BuildContext ctx, IconData i, String t, VoidCallback f) => ListTile(
-        leading: Icon(i),
-        title: Text(t),
-        onTap: () {
-          Navigator.pop(ctx);
-          f();
-        },
-      );
+  Future<void> _clearData() async {
+    await tab.controller.clearCache();
+    await tab.controller.clearLocalStorage();
+    await WebViewCookieManager().clearCookies();
+  }
 
-  void _pickEngine() {
-    showDialog(
-      context: context,
-      builder: (ctx) => SimpleDialog(
-        title: const Text('Mesin pencari'),
-        children: [
-          for (final n in Store.engines.keys)
-            RadioListTile<String>(
-              title: Text(n),
-              value: n,
-              groupValue: Store.engineName,
-              onChanged: (v) async {
-                await Store.setEngine(v!);
-                if (ctx.mounted) Navigator.pop(ctx);
-                setState(() {});
-              },
-            ),
-        ],
-      ),
+  Future<void> _openSettings() async {
+    final changed = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => SettingsPage(onClearData: _clearData)),
     );
+    if (!mounted) return;
+    if (changed == true && !tab.isHome) tab.reloadPage();
+    setState(() {});
+  }
+
+  String _dayLabel(int ms) {
+    if (ms == 0) return 'Sebelumnya';
+    final d = DateTime.fromMillisecondsSinceEpoch(ms);
+    final n = DateTime.now();
+    final today = DateTime(n.year, n.month, n.day);
+    final day = DateTime(d.year, d.month, d.day);
+    final diff = today.difference(day).inDays;
+    if (diff <= 0) return 'Hari ini';
+    if (diff == 1) return 'Kemarin';
+    return 'Sebelumnya';
   }
 
   void _showList(String title, bool bookmark) {
@@ -389,66 +689,78 @@ class _BrowserPageState extends State<BrowserPage> {
       showDragHandle: true,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) {
+          final cs = Theme.of(ctx).colorScheme;
           final items = bookmark ? Store.bookmarks : Store.history;
-          return SafeArea(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * .75),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Row(
-                      children: [
-                        Text(title, style: Theme.of(ctx).textTheme.titleMedium),
-                        const Spacer(),
-                        if (!bookmark && items.isNotEmpty)
-                          TextButton(
-                            onPressed: () async {
-                              await Store.clearHistory();
-                              setSheet(() {});
-                            },
-                            child: const Text('Hapus semua'),
-                          ),
-                      ],
-                    ),
-                  ),
-                  if (items.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.all(32),
-                      child: Text('Belum ada data'),
+          final rows = <Widget>[];
+          String? last;
+          for (final e in items) {
+            if (!bookmark) {
+              final l = _dayLabel(e.time);
+              if (l != last) {
+                last = l;
+                rows.add(Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 4),
+                  child: Text(l,
+                      style: TextStyle(
+                          color: cs.primary, fontWeight: FontWeight.w700, fontSize: 13)),
+                ));
+              }
+            }
+            rows.add(ListTile(
+              leading: Favicon(url: e.url, size: 32),
+              title: Text(e.title.isEmpty ? e.url : e.title,
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: Text(e.host.isEmpty ? e.url : e.host,
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+              trailing: bookmark
+                  ? IconButton(
+                      icon: const Icon(Icons.delete_outline_rounded),
+                      onPressed: () async {
+                        await Store.removeBookmark(e.url);
+                        setSheet(() {});
+                      },
                     )
-                  else
-                    Flexible(
-                      child: ListView.builder(
-                        shrinkWrap: true,
-                        itemCount: items.length,
-                        itemBuilder: (_, i) {
-                          final e = items[i];
-                          return ListTile(
-                            leading: Icon(bookmark ? Icons.star : Icons.history),
-                            title: Text(e.title.isEmpty ? e.url : e.title,
-                                maxLines: 1, overflow: TextOverflow.ellipsis),
-                            subtitle: Text(e.url, maxLines: 1, overflow: TextOverflow.ellipsis),
-                            trailing: bookmark
-                                ? IconButton(
-                                    icon: const Icon(Icons.delete_outline),
-                                    onPressed: () async {
-                                      await Store.removeBookmark(e.url);
-                                      setSheet(() {});
-                                    },
-                                  )
-                                : null,
-                            onTap: () {
-                              Navigator.pop(ctx);
-                              tab.open(e.url);
-                            },
-                          );
-                        },
-                      ),
-                    ),
-                ],
-              ),
+                  : null,
+              onTap: () {
+                Navigator.pop(ctx);
+                tab.open(e.url);
+              },
+            ));
+          }
+          return SizedBox(
+            height: MediaQuery.of(ctx).size.height * .8,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 12, 4),
+                  child: Row(
+                    children: [
+                      Text(title,
+                          style: Theme.of(ctx)
+                              .textTheme
+                              .titleLarge
+                              ?.copyWith(fontWeight: FontWeight.w700)),
+                      const Spacer(),
+                      if (!bookmark && items.isNotEmpty)
+                        TextButton(
+                          onPressed: () async {
+                            await Store.clearHistory();
+                            setSheet(() {});
+                          },
+                          child: const Text('Hapus semua'),
+                        ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: items.isEmpty
+                      ? Center(
+                          child: Text('Belum ada data',
+                              style: TextStyle(color: cs.onSurfaceVariant)),
+                        )
+                      : ListView(children: rows),
+                ),
+              ],
             ),
           );
         },
@@ -457,108 +769,124 @@ class _BrowserPageState extends State<BrowserPage> {
   }
 }
 
-// ---------- Beranda ----------
-class _HomeView extends StatelessWidget {
-  final void Function(String url) onOpen;
-  const _HomeView({required this.onOpen});
-
-  static const _shortcuts = <(String, IconData, String)>[
-    ('Google', Icons.search, 'https://www.google.com'),
-    ('YouTube', Icons.play_circle_outline, 'https://m.youtube.com'),
-    ('GitHub', Icons.code, 'https://github.com'),
-    ('Wikipedia', Icons.menu_book_outlined, 'https://id.wikipedia.org'),
-    ('Tokopedia', Icons.shopping_bag_outlined, 'https://www.tokopedia.com'),
-    ('Detik', Icons.newspaper, 'https://www.detik.com'),
-    ('Claude', Icons.auto_awesome, 'https://claude.ai'),
-    ('WhatsApp', Icons.chat_bubble_outline, 'https://web.whatsapp.com'),
-  ];
+class _MenuTile extends StatelessWidget {
+  final _Act a;
+  final VoidCallback onTap;
+  const _MenuTile(this.a, {required this.onTap});
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final marks = Store.bookmarks.take(8).toList();
-    return Container(
-      color: cs.surface,
-      child: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          const SizedBox(height: 32),
-          Center(
-            child: Column(
-              children: [
-                Container(
-                  width: 72,
-                  height: 72,
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                        colors: [Color(0xFF6C5CE7), Color(0xFF00B894)]),
-                    borderRadius: BorderRadius.circular(22),
-                  ),
-                  child: const Icon(Icons.public, color: Colors.white, size: 40),
-                ),
-                const SizedBox(height: 14),
-                Text('Lanfa Browser',
-                    style: Theme.of(context)
-                        .textTheme
-                        .headlineSmall
-                        ?.copyWith(fontWeight: FontWeight.w700)),
-                const SizedBox(height: 4),
-                Text('Cepat, ringan, dan simpel',
-                    style: TextStyle(color: cs.onSurfaceVariant)),
-              ],
+    return Opacity(
+      opacity: a.enabled ? 1 : .35,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: a.enabled ? onTap : null,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                color: a.active ? cs.primaryContainer : cs.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Icon(a.icon,
+                  color: a.active ? cs.onPrimaryContainer : cs.onSurface),
             ),
-          ),
-          const SizedBox(height: 32),
-          _grid(context, [
-            for (final s in _shortcuts) (s.$1, s.$2, s.$3),
-          ]),
-          if (marks.isNotEmpty) ...[
-            const SizedBox(height: 28),
-            Text('Bookmark', style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 12),
-            _grid(context, [
-              for (final m in marks) (m.title.isEmpty ? m.url : m.title, Icons.star_outline, m.url),
-            ]),
+            const SizedBox(height: 6),
+            Text(a.label,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11.5)),
           ],
-        ],
+        ),
       ),
     );
   }
+}
 
-  Widget _grid(BuildContext context, List<(String, IconData, String)> items) {
+class _TabCard extends StatelessWidget {
+  final BrowserTab tab;
+  final bool selected;
+  final VoidCallback onTap;
+  final VoidCallback onClose;
+  const _TabCard({
+    required this.tab,
+    required this.selected,
+    required this.onTap,
+    required this.onClose,
+  });
+
+  @override
+  Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return GridView.count(
-      crossAxisCount: 4,
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      mainAxisSpacing: 12,
-      crossAxisSpacing: 8,
-      childAspectRatio: .85,
-      children: [
-        for (final it in items)
-          InkWell(
-            borderRadius: BorderRadius.circular(16),
-            onTap: () => onOpen(it.$3),
-            child: Column(
-              children: [
-                Container(
-                  width: 52,
-                  height: 52,
-                  decoration: BoxDecoration(
-                    color: cs.secondaryContainer,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Icon(it.$2, color: cs.onSecondaryContainer),
-                ),
-                const SizedBox(height: 6),
-                Text(it.$1,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12)),
-              ],
-            ),
+    final inc = tab.incognito;
+    final bg = inc ? _incognitoBg : cs.surfaceContainerHigh;
+    final fg = inc ? Colors.white : cs.onSurface;
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(20),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          decoration: BoxDecoration(
+            border: Border.all(
+                color: selected ? cs.primary : Colors.transparent, width: 2),
+            borderRadius: BorderRadius.circular(20),
           ),
-      ],
+          padding: const EdgeInsets.fromLTRB(12, 6, 2, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  if (inc)
+                    Icon(Icons.visibility_off_outlined, size: 16, color: fg)
+                  else if (tab.isHome)
+                    Icon(Icons.home_rounded, size: 16, color: fg)
+                  else
+                    Favicon(url: tab.url, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      tab.isHome ? 'Beranda' : tab.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          color: fg, fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.close_rounded, size: 18, color: fg),
+                    onPressed: onClose,
+                  ),
+                ],
+              ),
+              Expanded(
+                child: Center(
+                  child: tab.isHome
+                      ? Icon(Icons.public, size: 38, color: fg.withValues(alpha: .35))
+                      : Padding(
+                          padding: const EdgeInsets.only(right: 10),
+                          child: Text(
+                            hostOf(tab.url),
+                            textAlign: TextAlign.center,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: fg.withValues(alpha: .8)),
+                          ),
+                        ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

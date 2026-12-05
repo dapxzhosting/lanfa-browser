@@ -1,0 +1,196 @@
+import 'package:flutter/material.dart';
+import 'store.dart';
+
+class SettingsPage extends StatefulWidget {
+  final Future<void> Function() onClearData;
+  const SettingsPage({super.key, required this.onClearData});
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  bool _changed = false; // true kalau ada pengaturan web yang berubah -> halaman dimuat ulang
+
+  void _snack(String m) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(m)));
+
+  Widget _section(String title, List<Widget> children) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+            child: Text(title,
+                style: TextStyle(
+                    color: cs.primary, fontWeight: FontWeight.w700, fontSize: 13)),
+          ),
+          Material(
+            color: cs.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(22),
+            clipBehavior: Clip.antiAlias,
+            child: Column(children: children),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) Navigator.pop(context, _changed);
+      },
+      child: Scaffold(
+        appBar: AppBar(title: const Text('Pengaturan')),
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            _section('Tampilan', [
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<ThemeMode>(
+                    segments: const [
+                      ButtonSegment(
+                          value: ThemeMode.system,
+                          label: Text('Sistem'),
+                          icon: Icon(Icons.brightness_auto)),
+                      ButtonSegment(
+                          value: ThemeMode.light,
+                          label: Text('Terang'),
+                          icon: Icon(Icons.light_mode_outlined)),
+                      ButtonSegment(
+                          value: ThemeMode.dark,
+                          label: Text('Gelap'),
+                          icon: Icon(Icons.dark_mode_outlined)),
+                    ],
+                    selected: {Store.themeMode.value},
+                    onSelectionChanged: (s) {
+                      setState(() {
+                        Store.setThemeMode(s.first);
+                      });
+                    },
+                  ),
+                ),
+              ),
+              ListTile(
+                title: Text('Ukuran teks web (${Store.textSize}%)'),
+                subtitle: Slider(
+                  value: Store.textSize.toDouble(),
+                  min: 80,
+                  max: 150,
+                  divisions: 7,
+                  label: '${Store.textSize}%',
+                  onChanged: (v) {
+                    setState(() {
+                      Store.setTextSize(v.round());
+                      _changed = true;
+                    });
+                  },
+                ),
+              ),
+            ]),
+            _section('Pencarian', [
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final n in Store.engines.keys)
+                      ChoiceChip(
+                        label: Text(n),
+                        selected: Store.engineName == n,
+                        onSelected: (_) {
+                          setState(() {
+                            Store.setEngine(n);
+                          });
+                        },
+                      ),
+                  ],
+                ),
+              ),
+            ]),
+            _section('Penjelajahan', [
+              SwitchListTile(
+                secondary: const Icon(Icons.desktop_windows_outlined),
+                title: const Text('Mode desktop untuk tab baru'),
+                value: Store.desktopDefault,
+                onChanged: (v) {
+                  setState(() {
+                    Store.setDesktopDefault(v);
+                  });
+                },
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.contrast),
+                title: const Text('Mode gelap untuk web'),
+                subtitle: const Text('Membalik warna halaman (gambar tetap normal)'),
+                value: Store.webDark,
+                onChanged: (v) {
+                  setState(() {
+                    Store.setWebDark(v);
+                    _changed = true;
+                  });
+                },
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.shield_outlined),
+                title: const Text('Blokir iklan dasar'),
+                subtitle: const Text('Menyembunyikan iklan umum dan memblokir domain iklan'),
+                value: Store.adBlock,
+                onChanged: (v) {
+                  setState(() {
+                    Store.setAdBlock(v);
+                    _changed = true;
+                  });
+                },
+              ),
+            ]),
+            _section('Privasi', [
+              ListTile(
+                leading: const Icon(Icons.history),
+                title: const Text('Hapus riwayat'),
+                onTap: () async {
+                  await Store.clearHistory();
+                  _snack('Riwayat dihapus');
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.bookmark_remove_outlined),
+                title: const Text('Hapus semua bookmark'),
+                onTap: () async {
+                  await Store.clearBookmarks();
+                  _snack('Bookmark dihapus');
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.cleaning_services_outlined),
+                title: const Text('Hapus cache & cookie'),
+                onTap: () async {
+                  await widget.onClearData();
+                  _snack('Cache & cookie dibersihkan');
+                },
+              ),
+            ]),
+            _section('Tentang', [
+              const ListTile(
+                leading: Icon(Icons.info_outline),
+                title: Text('Lanfa Browser 1.1.0'),
+                subtitle: Text('Flutter • Engine: Android WebView'),
+              ),
+            ]),
+          ],
+        ),
+      ),
+    );
+  }
+}

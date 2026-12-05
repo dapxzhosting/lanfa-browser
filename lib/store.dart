@@ -1,19 +1,40 @@
-import 'dart:convert';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:convert';
+
+String hostOf(String url) {
+  final h = Uri.tryParse(url)?.host ?? '';
+  return h.startsWith('www.') ? h.substring(4) : h;
+}
 
 class Entry {
   final String title;
   final String url;
-  Entry(this.title, this.url);
-  Map<String, dynamic> toJson() => {'t': title, 'u': url};
-  factory Entry.fromJson(Map<String, dynamic> j) =>
-      Entry((j['t'] ?? '') as String, (j['u'] ?? '') as String);
+  final int time;
+  Entry(this.title, this.url, {int? time})
+      : time = time ?? DateTime.now().millisecondsSinceEpoch;
+
+  Map<String, dynamic> toJson() => {'t': title, 'u': url, 'd': time};
+
+  factory Entry.fromJson(Map<String, dynamic> j) => Entry(
+        (j['t'] ?? '') as String,
+        (j['u'] ?? '') as String,
+        time: (j['d'] as num?)?.toInt() ?? 0,
+      );
+
+  String get host => hostOf(url);
+}
+
+class Site {
+  final String host;
+  final String url;
+  final int count;
+  Site(this.host, this.url, this.count);
 }
 
 class Store {
   static late SharedPreferences _p;
-  static final ValueNotifier<bool> dark = ValueNotifier(false);
+  static final ValueNotifier<ThemeMode> themeMode = ValueNotifier(ThemeMode.system);
 
   static const engines = <String, String>{
     'Google': 'https://www.google.com/search?q=',
@@ -24,18 +45,41 @@ class Store {
 
   static Future<void> init() async {
     _p = await SharedPreferences.getInstance();
-    dark.value = _p.getBool('dark') ?? false;
+    final i = (_p.getInt('theme') ?? 0).clamp(0, 2).toInt();
+    themeMode.value = ThemeMode.values[i];
   }
 
-  static Future<void> setDark(bool v) async {
-    dark.value = v;
-    await _p.setBool('dark', v);
+  // ---- Pengaturan ----
+  static void setThemeMode(ThemeMode m) {
+    themeMode.value = m;
+    _p.setInt('theme', m.index);
   }
 
   static String get engineName => _p.getString('engine') ?? 'Google';
   static String get engineUrl => engines[engineName] ?? engines['Google']!;
-  static Future<void> setEngine(String n) => _p.setString('engine', n);
+  static void setEngine(String n) => _p.setString('engine', n);
 
+  static bool get adBlock => _p.getBool('adblock') ?? false;
+  static void setAdBlock(bool v) => _p.setBool('adblock', v);
+
+  static bool get webDark => _p.getBool('webdark') ?? false;
+  static void setWebDark(bool v) => _p.setBool('webdark', v);
+
+  static bool get desktopDefault => _p.getBool('desktopdef') ?? false;
+  static void setDesktopDefault(bool v) => _p.setBool('desktopdef', v);
+
+  static int get textSize => _p.getInt('textsize') ?? 100;
+  static void setTextSize(int v) => _p.setInt('textsize', v);
+
+  // ---- Sesi tab ----
+  static List<String> get savedTabs => _p.getStringList('tabs') ?? [];
+  static int get savedIndex => _p.getInt('tabIndex') ?? 0;
+  static void saveTabs(List<String> urls, int index) {
+    _p.setStringList('tabs', urls);
+    _p.setInt('tabIndex', index);
+  }
+
+  // ---- Bookmark & riwayat ----
   static List<Entry> _load(String k) {
     try {
       final raw = jsonDecode(_p.getString(k) ?? '[]') as List;
@@ -50,7 +94,6 @@ class Store {
   static Future<void> _save(String k, List<Entry> l) =>
       _p.setString(k, jsonEncode(l.map((e) => e.toJson()).toList()));
 
-  // Bookmark
   static List<Entry> get bookmarks => _load('bookmarks');
   static bool isBookmarked(String url) => bookmarks.any((e) => e.url == url);
 
@@ -72,11 +115,12 @@ class Store {
     await _save('bookmarks', l);
   }
 
-  // Riwayat
+  static Future<void> clearBookmarks() => _p.remove('bookmarks');
+
   static List<Entry> get history => _load('history');
 
   static Future<void> addHistory(String title, String url) async {
-    if (url.isEmpty || url == 'about:blank') return;
+    if (!url.startsWith('http')) return;
     final l = history;
     if (l.isNotEmpty && l.first.url == url) return;
     l.insert(0, Entry(title, url));
@@ -85,4 +129,17 @@ class Store {
   }
 
   static Future<void> clearHistory() => _p.remove('history');
+
+  /// Situs paling sering dikunjungi (untuk akses cepat di beranda).
+  static List<Site> topSites({int max = 8}) {
+    final counts = <String, int>{};
+    for (final e in history) {
+      final h = e.host;
+      if (h.isEmpty) continue;
+      counts[h] = (counts[h] ?? 0) + 1;
+    }
+    final hosts = counts.keys.toList()
+      ..sort((a, b) => counts[b]!.compareTo(counts[a]!));
+    return hosts.take(max).map((h) => Site(h, 'https://$h', counts[h]!)).toList();
+  }
 }

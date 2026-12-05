@@ -2,16 +2,16 @@
 
 Browser ringan: engine = WebView bawaan Android (`webview_flutter_android`).
 
-## Fitur
-- Multi-tab + tab switcher
-- Address bar pintar (URL / pencarian), indikator HTTPS, progress bar
-- Back / forward / reload / stop / home
-- Bookmark & riwayat (tersimpan lokal)
-- Mode desktop (ganti user-agent), mode gelap
-- Pilihan mesin pencari (Google, DuckDuckGo, Bing, Brave)
-- Share & salin link, hapus cache/cookie
-- Link `intent:`, `mailto:`, `tel:`, dll dibuka di aplikasi eksternal
-- Tombol back sistem ikut navigasi halaman
+## Fitur (v1.1.0)
+- Multi-tab, grid tab switcher, **tab privat** (riwayat tidak disimpan), sesi tab dipulihkan saat app dibuka lagi
+- Address bar pintar + **saran dari bookmark & riwayat**, indikator HTTPS, progress bar
+- Beranda baru: sapaan, akses cepat (situs paling sering dikunjungi + favicon), bookmark, terakhir dibuka
+- **Cari di halaman**, mode desktop, **mode gelap web**, **blokir iklan dasar**, ukuran teks web
+- Bookmark (bintang di address bar) & riwayat dikelompokkan per hari
+- Halaman error saat offline dengan tombol "Coba lagi"
+- Unduhan (apk, pdf, zip, dll) dan link `intent:`/`mailto:`/`tel:` diteruskan ke aplikasi/pengunduh sistem
+- Halaman Pengaturan: tema (sistem/terang/gelap), mesin pencari, privasi (hapus riwayat/bookmark/cache/cookie)
+- Share & salin link
 
 ## Cara pakai
 ```bash
