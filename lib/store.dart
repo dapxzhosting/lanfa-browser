@@ -138,7 +138,7 @@ class Store {
   static Future<void> clearHistory() => _p.remove('history');
 
   /// Situs paling sering dikunjungi (untuk akses cepat di beranda).
-  static List<Site> topSites({int max = 8}) {
+  static List<Site> topSites([int max = 8]) {
     final counts = <String, int>{};
     for (final e in history) {
       final h = e.host;
