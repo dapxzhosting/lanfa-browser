@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
@@ -6,10 +7,13 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'browser_tab.dart';
 import 'chrome_ext.dart';
 import 'devtools.dart';
+import 'downloads.dart';
+import 'ext_popup.dart';
 import 'extensions.dart';
 import 'extensions_page.dart';
 import 'settings_page.dart';
 import 'store.dart';
+import 'ui.dart';
 import 'widgets.dart';
 
 const _incognitoBg = Color(0xFF2B2740);
@@ -47,6 +51,8 @@ class _BrowserPageState extends State<BrowserPage> {
   final _findCtl = TextEditingController();
   bool _finding = false;
   bool _fullscreen = false;
+  Timer? _tick;
+  bool _pend = false;
   String _sig = '';
 
   BrowserTab get tab => _tabs[_current];
@@ -69,6 +75,9 @@ class _BrowserPageState extends State<BrowserPage> {
             onMessage: _snack,
             onInspected: _onInspected,
             onContextMenu: _onContext,
+            onDownload: _download,
+            onExternal: _confirmExternal,
+            onLoaded: _onLoaded,
             restoreUrl: u));
       }
       _current = Store.savedIndex.clamp(0, _tabs.length - 1).toInt();
@@ -79,6 +88,7 @@ class _BrowserPageState extends State<BrowserPage> {
 
   @override
   void dispose() {
+    _tick?.cancel();
     _addr.dispose();
     _addrFocus.dispose();
     _findCtl.dispose();
@@ -109,6 +119,20 @@ class _BrowserPageState extends State<BrowserPage> {
 
   void _refresh() {
     if (!mounted || _tabs.isEmpty) return;
+    if (_tick?.isActive ?? false) {
+      _pend = true;
+      return;
+    }
+    _applyRefresh();
+    _tick = Timer(const Duration(milliseconds: 100), () {
+      if (_pend && mounted) {
+        _pend = false;
+        _applyRefresh();
+      }
+    });
+  }
+
+  void _applyRefresh() {
     setState(() {});
     _syncAddr();
     final sig = '${_tabs.map((t) => t.incognito ? '' : t.url).join('|')}#$_current';
@@ -143,6 +167,9 @@ class _BrowserPageState extends State<BrowserPage> {
         onMessage: _snack,
         onInspected: _onInspected,
         onContextMenu: _onContext,
+        onDownload: _download,
+        onExternal: _confirmExternal,
+        onLoaded: _onLoaded,
         incognito: incognito,
         initialUrl: url ??
             ((incognito || Store.homepage.isEmpty) ? null : Store.homepage));
@@ -155,6 +182,7 @@ class _BrowserPageState extends State<BrowserPage> {
   }
 
   void _select(int i) {
+    tab.capture();
     setState(() => _current = i);
     tab.ensureLoaded();
     _syncAddr();
@@ -208,6 +236,83 @@ class _BrowserPageState extends State<BrowserPage> {
     } else {
       SystemNavigator.pop();
     }
+  }
+
+  // ---------- Unduhan, konfirmasi, popup ekstensi ----------
+  String _fileName(String url) {
+    final segs = Uri.tryParse(url)?.pathSegments ?? const <String>[];
+    final last = segs.isNotEmpty ? segs.last : '';
+    return last.isEmpty ? hostOf(url) : Uri.decodeComponent(last);
+  }
+
+  Future<void> _download(String url) async {
+    if (!mounted) return;
+    final ok = await confirm(
+      context,
+      title: 'Unduh file?',
+      message: '${_fileName(url)}\n${hostOf(url)}',
+      confirmText: 'Unduh',
+    );
+    if (!ok || !mounted) return;
+    final t = tab;
+    var cookie = t.isHome ? '' : await t.evalString('document.cookie');
+    if (cookie.startsWith('Error:')) cookie = '';
+    try {
+      await Downloads.enqueue(
+        url: url,
+        ua: t.currentUA,
+        cookie: cookie,
+        referer: t.isHome ? null : t.url,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          content: Text('Mengunduh ${_fileName(url)}'),
+          action: SnackBarAction(label: 'Lihat', onPressed: _openDownloads),
+        ));
+    } catch (e) {
+      _snack('Gagal mengunduh: $e');
+    }
+  }
+
+  Future<bool> _confirmExternal(String url) async {
+    if (!mounted) return false;
+    final shown = url.length > 120 ? '${url.substring(0, 120)}…' : url;
+    return confirm(
+      context,
+      title: 'Buka di aplikasi lain?',
+      message: 'Situs ini ingin membuka aplikasi lain:\n$shown',
+      confirmText: 'Buka',
+    );
+  }
+
+  void _onLoaded(BrowserTab t) {
+    if (!mounted) return;
+    Future.delayed(const Duration(milliseconds: 800), () {
+      if (mounted && identical(t, tab)) t.capture();
+    });
+  }
+
+  void _openDownloads() {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => const DownloadsPage()));
+  }
+
+  void _openExtPage(ChromeExt e, String path) {
+    final t = tab;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ExtPopupPage(
+          ext: e,
+          path: path,
+          tabUrl: t.isHome ? '' : t.url,
+          tabTitle: t.isHome ? '' : t.title,
+          onOpenTab: (u) => _newTab(url: u),
+          execInTab: (code) => t.evalString(code),
+        ),
+      ),
+    );
   }
 
   // ---------- Fitur ala Chrome ----------
@@ -276,9 +381,11 @@ class _BrowserPageState extends State<BrowserPage> {
                   _snack('Link disalin');
                 }),
                 item(Icons.share_outlined, 'Bagikan link', () => Share.share(href)),
+                item(Icons.download_rounded, 'Unduh link', () => _download(href)),
               ],
               if (img.isNotEmpty) ...[
                 item(Icons.image_outlined, 'Buka gambar di tab baru', () => _newTab(url: img)),
+                item(Icons.save_alt_rounded, 'Simpan gambar', () => _download(img)),
                 item(Icons.copy, 'Salin URL gambar', () {
                   Clipboard.setData(ClipboardData(text: img));
                   _snack('URL gambar disalin');
@@ -350,6 +457,7 @@ class _BrowserPageState extends State<BrowserPage> {
           currentUrl: tab.isHome ? '' : tab.url,
           onRun: (s) => tab.runScript(ExtStore.manualCode(s)),
           onOpenUrl: (u) => openUrl = u,
+          onExtPage: _openExtPage,
         ),
       ),
     );
@@ -403,10 +511,13 @@ class _BrowserPageState extends State<BrowserPage> {
                 SizedBox(
                   height: 3,
                   child: (t.loading && !t.isHome)
-                      ? LinearProgressIndicator(
-                          value: t.progress / 100,
-                          minHeight: 3,
-                          backgroundColor: Colors.transparent,
+                      ? ValueListenableBuilder<int>(
+                          valueListenable: t.progressN,
+                          builder: (_, p, __) => LinearProgressIndicator(
+                            value: p / 100,
+                            minHeight: 3,
+                            backgroundColor: Colors.transparent,
+                          ),
                         )
                       : null,
                 ),
@@ -416,12 +527,7 @@ class _BrowserPageState extends State<BrowserPage> {
                 Expanded(
                   child: Stack(
                     children: [
-                      Positioned.fill(
-                        child: IndexedStack(
-                          index: _current,
-                          children: [for (final x in _tabs) _body(x)],
-                        ),
-                      ),
+                      Positioned.fill(child: _body(t)),
                       if (showSug) Positioned.fill(child: _suggestions(cs)),
                       if (_fullscreen)
                         Positioned(
@@ -445,7 +551,9 @@ class _BrowserPageState extends State<BrowserPage> {
   }
 
   Widget _body(BrowserTab t) {
-    return Stack(
+    return RepaintBoundary(
+      key: t.captureKey,
+      child: Stack(
       children: [
         if (t.isHome)
           Positioned.fill(
@@ -464,7 +572,7 @@ class _BrowserPageState extends State<BrowserPage> {
             child: ErrorView(message: t.errorText, onRetry: t.reloadPage),
           ),
       ],
-    );
+    ));
   }
 
   // ---------- Top bar ----------
@@ -690,7 +798,9 @@ class _BrowserPageState extends State<BrowserPage> {
   }
 
   // ---------- Tab switcher ----------
-  void _showTabs() {
+  Future<void> _showTabs() async {
+    await tab.capture();
+    if (!mounted) return;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -714,7 +824,15 @@ class _BrowserPageState extends State<BrowserPage> {
                       IconButton(
                         tooltip: 'Tutup semua tab',
                         icon: const Icon(Icons.delete_sweep_outlined),
-                        onPressed: () {
+                        onPressed: () async {
+                          final ok = await confirm(
+                            ctx,
+                            title: 'Tutup semua tab?',
+                            message: '${_tabs.length} tab akan ditutup.',
+                            confirmText: 'Tutup semua',
+                            destructive: true,
+                          );
+                          if (!ok || !ctx.mounted) return;
                           Navigator.pop(ctx);
                           _tabs.clear();
                           _newTab();
@@ -813,6 +931,7 @@ class _BrowserPageState extends State<BrowserPage> {
           _Act(Icons.translate_rounded, 'Terjemahkan', _translate, enabled: inPage),
           _Act(Icons.launch_rounded, 'Buka di app lain', () => _openExternal(t.url), enabled: inPage),
           _Act(Icons.fullscreen_rounded, 'Layar penuh', _toggleFullscreen),
+          _Act(Icons.download_rounded, 'Unduhan', _openDownloads),
           _Act(Icons.extension_rounded, 'Ekstensi', _openExtensions),
           _Act(Icons.bug_report_outlined, 'DevTools', () => _openDevTools(), enabled: inPage),
           _Act(Icons.settings_outlined, 'Pengaturan', _openSettings),
@@ -904,6 +1023,14 @@ class _BrowserPageState extends State<BrowserPage> {
                   ? IconButton(
                       icon: const Icon(Icons.delete_outline_rounded),
                       onPressed: () async {
+                        final ok = await confirm(
+                          ctx,
+                          title: 'Hapus bookmark?',
+                          message: e.title.isEmpty ? e.url : e.title,
+                          confirmText: 'Hapus',
+                          destructive: true,
+                        );
+                        if (!ok) return;
                         await Store.removeBookmark(e.url);
                         setSheet(() {});
                       },
@@ -932,6 +1059,14 @@ class _BrowserPageState extends State<BrowserPage> {
                       if (!bookmark && items.isNotEmpty)
                         TextButton(
                           onPressed: () async {
+                            final ok = await confirm(
+                              ctx,
+                              title: 'Hapus semua riwayat?',
+                              message: 'Tindakan ini tidak bisa dibatalkan.',
+                              confirmText: 'Hapus',
+                              destructive: true,
+                            );
+                            if (!ok) return;
                             await Store.clearHistory();
                             setSheet(() {});
                           },
@@ -1022,53 +1157,70 @@ class _TabCard extends StatelessWidget {
         onTap: onTap,
         child: Container(
           decoration: BoxDecoration(
-            border: Border.all(
-                color: selected ? cs.primary : Colors.transparent, width: 2),
+            border: Border.all(color: selected ? cs.primary : Colors.transparent, width: 2),
             borderRadius: BorderRadius.circular(20),
           ),
-          padding: const EdgeInsets.fromLTRB(12, 6, 2, 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  if (inc)
-                    Icon(Icons.visibility_off_outlined, size: 16, color: fg)
-                  else if (tab.isHome)
-                    Icon(Icons.home_rounded, size: 16, color: fg)
-                  else
-                    Favicon(url: tab.url, size: 18),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      tab.isHome ? 'Beranda' : tab.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          color: fg, fontWeight: FontWeight.w600, fontSize: 13),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 2, 0),
+                child: Row(
+                  children: [
+                    if (inc)
+                      Icon(Icons.visibility_off_outlined, size: 16, color: fg)
+                    else if (tab.isHome)
+                      Icon(Icons.home_rounded, size: 16, color: fg)
+                    else
+                      Favicon(url: tab.url, iconUrl: tab.favicon, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        tab.isHome ? 'Beranda' : tab.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: fg, fontWeight: FontWeight.w600, fontSize: 13),
+                      ),
                     ),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(Icons.close_rounded, size: 18, color: fg),
-                    onPressed: onClose,
-                  ),
-                ],
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(Icons.close_rounded, size: 18, color: fg),
+                      onPressed: onClose,
+                    ),
+                  ],
+                ),
               ),
               Expanded(
-                child: Center(
-                  child: tab.isHome
-                      ? Icon(Icons.public, size: 38, color: fg.withValues(alpha: .35))
-                      : Padding(
-                          padding: const EdgeInsets.only(right: 10),
-                          child: Text(
-                            hostOf(tab.url),
-                            textAlign: TextAlign.center,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: fg.withValues(alpha: .8)),
-                          ),
-                        ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      width: double.infinity,
+                      color: fg.withValues(alpha: .06),
+                      child: tab.thumb != null && !inc
+                          ? Image.memory(
+                              tab.thumb!,
+                              fit: BoxFit.cover,
+                              alignment: Alignment.topCenter,
+                              gaplessPlayback: true,
+                            )
+                          : Center(
+                              child: tab.isHome
+                                  ? Icon(Icons.public, size: 38, color: fg.withValues(alpha: .35))
+                                  : Padding(
+                                      padding: const EdgeInsets.all(8),
+                                      child: Text(
+                                        hostOf(tab.url),
+                                        textAlign: TextAlign.center,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(color: fg.withValues(alpha: .8)),
+                                      ),
+                                    ),
+                            ),
+                    ),
+                  ),
                 ),
               ),
             ],

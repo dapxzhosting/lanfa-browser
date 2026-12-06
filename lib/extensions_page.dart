@@ -1,10 +1,19 @@
 import 'package:flutter/material.dart';
 import 'chrome_ext.dart';
 import 'extensions.dart';
+import 'ui.dart';
 
 
 /// Unduh + pasang ekstensi Chrome dengan dialog progres dan hasil.
 Future<ChromeExt?> installWithDialog(BuildContext context, String id) async {
+  final ok = await confirm(
+    context,
+    title: 'Pasang ekstensi ini?',
+    message: 'ID: $id\n\nEkstensi dapat membaca dan mengubah isi halaman yang kamu buka. '
+        'Pasang hanya dari sumber yang kamu percaya.',
+    confirmText: 'Pasang',
+  );
+  if (!ok || !context.mounted) return null;
   showDialog(
     context: context,
     barrierDismissible: false,
@@ -64,11 +73,13 @@ class ExtensionsPage extends StatefulWidget {
   final String currentUrl;
   final Future<void> Function(UserScript s) onRun;
   final void Function(String url) onOpenUrl;
+  final void Function(ChromeExt ext, String path) onExtPage;
   const ExtensionsPage({
     super.key,
     required this.currentUrl,
     required this.onRun,
     required this.onOpenUrl,
+    required this.onExtPage,
   });
 
   @override
@@ -353,38 +364,87 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
         for (final e in list)
           Card(
             margin: const EdgeInsets.only(bottom: 10),
-            child: ListTile(
-              leading: e.icon != null
-                  ? ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: Image.memory(e.icon!, width: 40, height: 40,
-                          errorBuilder: (_, __, ___) => const Icon(Icons.extension_rounded)),
-                    )
-                  : const Icon(Icons.extension_rounded, size: 36),
-              title: Text(e.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-              subtitle: Text(
-                'v${e.version}${e.warnings.isNotEmpty ? ' • ${e.warnings.length} catatan' : ''}',
-                maxLines: 1,
-              ),
-              onTap: () => _detail(e),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 10, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Switch(
-                    value: e.enabled,
-                    onChanged: (v) async {
-                      await ChromeExtStore.setEnabled(e, v);
-                      _changed = true;
-                      if (mounted) setState(() {});
-                    },
+                  Row(
+                    children: [
+                      e.icon != null
+                          ? ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: Image.memory(e.icon!,
+                                  width: 40,
+                                  height: 40,
+                                  errorBuilder: (_, __, ___) =>
+                                      const Icon(Icons.extension_rounded, size: 36)),
+                            )
+                          : const Icon(Icons.extension_rounded, size: 36),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(e.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.w600)),
+                            Text(
+                              'v${e.version}${e.warnings.isNotEmpty ? ' • ${e.warnings.length} catatan' : ''}',
+                              style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch(
+                        value: e.enabled,
+                        onChanged: (v) async {
+                          await ChromeExtStore.setEnabled(e, v);
+                          _changed = true;
+                          if (mounted) setState(() {});
+                        },
+                      ),
+                    ],
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline_rounded),
-                    onPressed: () async {
-                      await ChromeExtStore.remove(e);
-                      _changed = true;
-                      if (mounted) setState(() {});
-                    },
+                  Wrap(
+                    spacing: 4,
+                    children: [
+                      if (e.popup != null)
+                        TextButton.icon(
+                          icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                          label: const Text('Buka'),
+                          onPressed: () => widget.onExtPage(e, e.popup!),
+                        ),
+                      if (e.options != null)
+                        TextButton.icon(
+                          icon: const Icon(Icons.settings_outlined, size: 18),
+                          label: const Text('Opsi'),
+                          onPressed: () => widget.onExtPage(e, e.options!),
+                        ),
+                      TextButton.icon(
+                        icon: const Icon(Icons.info_outline, size: 18),
+                        label: const Text('Detail'),
+                        onPressed: () => _detail(e),
+                      ),
+                      TextButton.icon(
+                        icon: Icon(Icons.delete_outline_rounded, size: 18, color: cs.error),
+                        label: Text('Hapus', style: TextStyle(color: cs.error)),
+                        onPressed: () async {
+                          final ok = await confirm(
+                            context,
+                            title: 'Hapus ekstensi?',
+                            message: e.name,
+                            confirmText: 'Hapus',
+                            destructive: true,
+                          );
+                          if (!ok) return;
+                          await ChromeExtStore.remove(e);
+                          _changed = true;
+                          if (mounted) setState(() {});
+                        },
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -522,9 +582,17 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
               },
             ),
             PopupMenuButton<String>(
-              onSelected: (v) {
+              onSelected: (v) async {
                 if (v == 'edit') _edit(s);
                 if (v == 'del') {
+                  final ok = await confirm(
+                    context,
+                    title: 'Hapus ekstensi?',
+                    message: s.name,
+                    confirmText: 'Hapus',
+                    destructive: true,
+                  );
+                  if (!ok) return;
                   _list.removeWhere((e) => e.id == s.id);
                   _persist();
                 }

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'browser_tab.dart';
 import 'store.dart';
+import 'ui.dart';
 
 void showDevTools(BuildContext context, BrowserTab tab, {int initial = 0}) {
   showModalBottomSheet(
@@ -559,6 +560,17 @@ class _StorageTabState extends State<_StorageTab> {
     await _load();
   }
 
+  Future<void> _confirmRun(String what, String js) async {
+    final ok = await confirm(
+      context,
+      title: 'Hapus $what?',
+      message: 'Data $what situs ini akan dihapus.',
+      confirmText: 'Hapus',
+      destructive: true,
+    );
+    if (ok) _run(js);
+  }
+
   Widget _section(String title, Map<String, String> m) {
     return ExpansionTile(
       initiallyExpanded: m.isNotEmpty,
@@ -596,15 +608,15 @@ class _StorageTabState extends State<_StorageTab> {
               ),
               ActionChip(
                 label: const Text('Hapus local'),
-                onPressed: () => _run('localStorage.clear();"ok"'),
+                onPressed: () => _confirmRun('localStorage', 'localStorage.clear();"ok"'),
               ),
               ActionChip(
                 label: const Text('Hapus session'),
-                onPressed: () => _run('sessionStorage.clear();"ok"'),
+                onPressed: () => _confirmRun('sessionStorage', 'sessionStorage.clear();"ok"'),
               ),
               ActionChip(
                 label: const Text('Hapus cookie'),
-                onPressed: () => _run(
+                onPressed: () => _confirmRun('cookie',
                     'document.cookie.split(";").forEach(function(c){var n=c.split("=")[0].trim();document.cookie=n+"=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/";});"ok"'),
               ),
             ],

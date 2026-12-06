@@ -1,11 +1,24 @@
 import 'package:flutter/material.dart';
 import 'store.dart';
 
-/// Ikon situs (favicon) dengan fallback huruf pertama.
+/// Ikon situs (favicon): ikon dari halaman -> Google -> DuckDuckGo -> /favicon.ico -> huruf.
 class Favicon extends StatelessWidget {
   final String url;
+  final String? iconUrl;
   final double size;
-  const Favicon({super.key, required this.url, this.size = 28});
+  const Favicon({super.key, required this.url, this.iconUrl, this.size = 28});
+
+  Widget _net(List<String> urls, int i, Widget fallback) {
+    if (i >= urls.length) return fallback;
+    return Image.network(
+      urls[i],
+      width: size,
+      height: size,
+      fit: BoxFit.cover,
+      errorBuilder: (_, __, ___) => _net(urls, i + 1, fallback),
+      loadingBuilder: (_, child, p) => p == null ? child : fallback,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -29,16 +42,15 @@ class Favicon extends StatelessWidget {
       ),
     );
     if (host.isEmpty) return fallback;
+    final urls = <String>[
+      if (iconUrl != null && iconUrl!.isNotEmpty) iconUrl!,
+      'https://www.google.com/s2/favicons?domain=$host&sz=64',
+      'https://icons.duckduckgo.com/ip3/$host.ico',
+      'https://$host/favicon.ico',
+    ];
     return ClipRRect(
       borderRadius: BorderRadius.circular(size * .3),
-      child: Image.network(
-        'https://www.google.com/s2/favicons?domain=$host&sz=64',
-        width: size,
-        height: size,
-        fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => fallback,
-        loadingBuilder: (_, child, p) => p == null ? child : fallback,
-      ),
+      child: _net(urls, 0, fallback),
     );
   }
 }

@@ -54,6 +54,9 @@ jobs:
             flutter pub get
           fi
 
+      - name: Terapkan patch native (download manager)
+        run: bash tool/apply_native.sh
+
       - name: Build release APK
         run: flutter build apk --release --split-per-abi
 

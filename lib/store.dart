@@ -34,6 +34,13 @@ class Site {
 
 class Store {
   static late SharedPreferences _p;
+
+  /// User-Agent bergaya Chrome (tanpa "wv"), dihitung saat app dimulai.
+  /// Perlu agar login Google dan situs lain tidak menolak WebView.
+  static String cleanUA =
+      'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
+  static List<Entry>? _bm;
+  static List<Entry>? _hist;
   static final ValueNotifier<ThemeMode> themeMode = ValueNotifier(ThemeMode.system);
 
   static const engines = <String, String>{
@@ -104,7 +111,7 @@ class Store {
   static Future<void> _save(String k, List<Entry> l) =>
       _p.setString(k, jsonEncode(l.map((e) => e.toJson()).toList()));
 
-  static List<Entry> get bookmarks => _load('bookmarks');
+  static List<Entry> get bookmarks => _bm ??= _load('bookmarks');
   static bool isBookmarked(String url) => bookmarks.any((e) => e.url == url);
 
   static Future<bool> toggleBookmark(String title, String url) async {
@@ -125,9 +132,12 @@ class Store {
     await _save('bookmarks', l);
   }
 
-  static Future<void> clearBookmarks() => _p.remove('bookmarks');
+  static Future<void> clearBookmarks() {
+    _bm = [];
+    return _p.remove('bookmarks');
+  }
 
-  static List<Entry> get history => _load('history');
+  static List<Entry> get history => _hist ??= _load('history');
 
   static Future<void> addHistory(String title, String url) async {
     if (!url.startsWith('http')) return;
@@ -138,7 +148,10 @@ class Store {
     await _save('history', l);
   }
 
-  static Future<void> clearHistory() => _p.remove('history');
+  static Future<void> clearHistory() {
+    _hist = [];
+    return _p.remove('history');
+  }
 
   /// Situs paling sering dikunjungi (untuk akses cepat di beranda).
   static List<Site> topSites([int max = 8]) {

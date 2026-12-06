@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'store.dart';
+import 'ui.dart';
 
 class SettingsPage extends StatefulWidget {
   final Future<void> Function() onClearData;
@@ -196,6 +197,12 @@ class _SettingsPageState extends State<SettingsPage> {
                 leading: const Icon(Icons.history),
                 title: const Text('Hapus riwayat'),
                 onTap: () async {
+                  final ok = await confirm(context,
+                      title: 'Hapus semua riwayat?',
+                      message: 'Tindakan ini tidak bisa dibatalkan.',
+                      confirmText: 'Hapus',
+                      destructive: true);
+                  if (!ok) return;
                   await Store.clearHistory();
                   _snack('Riwayat dihapus');
                 },
@@ -204,6 +211,12 @@ class _SettingsPageState extends State<SettingsPage> {
                 leading: const Icon(Icons.bookmark_remove_outlined),
                 title: const Text('Hapus semua bookmark'),
                 onTap: () async {
+                  final ok = await confirm(context,
+                      title: 'Hapus semua bookmark?',
+                      message: 'Tindakan ini tidak bisa dibatalkan.',
+                      confirmText: 'Hapus',
+                      destructive: true);
+                  if (!ok) return;
                   await Store.clearBookmarks();
                   _snack('Bookmark dihapus');
                 },
@@ -212,6 +225,12 @@ class _SettingsPageState extends State<SettingsPage> {
                 leading: const Icon(Icons.cleaning_services_outlined),
                 title: const Text('Hapus cache & cookie'),
                 onTap: () async {
+                  final ok = await confirm(context,
+                      title: 'Hapus cache & cookie?',
+                      message: 'Kamu akan keluar (logout) dari situs yang sedang login.',
+                      confirmText: 'Hapus',
+                      destructive: true);
+                  if (!ok) return;
                   await widget.onClearData();
                   _snack('Cache & cookie dibersihkan');
                 },
@@ -220,7 +239,7 @@ class _SettingsPageState extends State<SettingsPage> {
             _section('Tentang', [
               const ListTile(
                 leading: Icon(Icons.info_outline),
-                title: Text('Lanfa Browser 1.3.0'),
+                title: Text('Lanfa Browser 1.4.0'),
                 subtitle: Text('Flutter • Engine: Android WebView'),
               ),
             ]),

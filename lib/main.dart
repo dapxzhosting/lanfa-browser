@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'browser_page.dart';
 import 'chrome_ext.dart';
@@ -8,6 +9,15 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Store.init();
   await ChromeExtStore.init();
+  try {
+    final ua = await WebViewController().getUserAgent();
+    if (ua != null && ua.contains('Chrome/')) {
+      Store.cleanUA = ua
+          .replaceAll('; wv', '')
+          .replaceAll(RegExp(r'\sBuild/[^;)]+'), '')
+          .replaceAll(RegExp(r'Version/\d+(\.\d+)*\s'), '');
+    }
+  } catch (_) {}
   if (Store.usbDebug) {
     try {
       await AndroidWebViewController.enableDebugging(true);

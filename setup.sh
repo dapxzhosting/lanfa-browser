@@ -17,5 +17,6 @@ G=android/app/build.gradle
 [ -f "$G" ] || G=android/app/build.gradle.kts
 sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 21/; s/minSdkVersion flutter.minSdkVersion/minSdkVersion 21/' "$G"
 
+bash tool/apply_native.sh
 flutter pub get
 echo "Selesai. Jalankan: flutter run   |   build APK: flutter build apk --release"

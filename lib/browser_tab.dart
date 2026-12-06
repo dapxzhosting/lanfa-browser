@@ -1,5 +1,8 @@
 import 'dart:convert';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
@@ -105,6 +108,9 @@ class BrowserTab {
   final VoidCallback? onInspected;
   final void Function(Map<String, dynamic> info)? onContextMenu;
   final void Function(String msg)? onMessage;
+  final void Function(String url)? onDownload;
+  final Future<bool> Function(String url)? onExternal;
+  final void Function(BrowserTab tab)? onLoaded;
   late final WebViewController controller;
 
   String url = '';
@@ -118,6 +124,14 @@ class BrowserTab {
   bool hasError = false;
   String errorText = '';
   String? _pending;
+  String? _customUA; // null = User-Agent bersih (mirip Chrome)
+
+  // Favicon & thumbnail tab
+  String? favicon;
+  Uint8List? thumb;
+  final GlobalKey captureKey = GlobalKey();
+  // Progress dipisah supaya halaman tidak di-rebuild setiap persen.
+  final ValueNotifier<int> progressN = ValueNotifier(0);
 
   // DevTools
   final List<LogLine> logs = [];
@@ -129,6 +143,9 @@ class BrowserTab {
     this.id, {
     required this.onChanged,
     this.onMessage,
+    this.onDownload,
+    this.onExternal,
+    this.onLoaded,
     this.onInspected,
     this.onContextMenu,
     this.incognito = false,
@@ -150,7 +167,7 @@ class BrowserTab {
         },
         onProgress: (p) {
           progress = p;
-          onChanged();
+          progressN.value = p;
         },
         onUrlChange: (c) {
           if (c.url != null) {
@@ -167,7 +184,11 @@ class BrowserTab {
           canForward = await controller.canGoForward();
           if (!incognito && !hasError) Store.addHistory(title, u);
           await _inject();
+          final fav = await evalString(
+              '(function(){var l=document.querySelector("link[rel~=icon],link[rel=apple-touch-icon]");return l?l.href:"";})()');
+          favicon = fav.startsWith('http') ? fav : null;
           onChanged();
+          onLoaded?.call(this);
         },
         onWebResourceError: (e) {
           if ((e.isForMainFrame ?? false) &&
@@ -178,19 +199,28 @@ class BrowserTab {
             onChanged();
           }
         },
-        onNavigationRequest: (req) {
+        onNavigationRequest: (req) async {
           final uri = Uri.tryParse(req.url);
           if (uri == null) return NavigationDecision.prevent;
           if (!_okSchemes.contains(uri.scheme)) {
-            launchUrl(uri, mode: LaunchMode.externalApplication)
-                .catchError((_) => false);
+            // intent:, mailto:, tel:, whatsapp:, dll -> tanya dulu
+            if (req.isMainFrame) {
+              final ok = await (onExternal?.call(req.url) ?? Future<bool>.value(false));
+              if (ok) {
+                launchUrl(uri, mode: LaunchMode.externalApplication)
+                    .catchError((_) => false);
+              }
+            }
             return NavigationDecision.prevent;
           }
           if (Store.adBlock && _isBlocked(uri)) return NavigationDecision.prevent;
           if (req.isMainFrame && _isDownload(uri)) {
-            launchUrl(uri, mode: LaunchMode.externalApplication)
-                .catchError((_) => false);
-            onMessage?.call('Unduhan diteruskan ke pengunduh sistem');
+            if (onDownload != null) {
+              onDownload!(req.url);
+            } else {
+              launchUrl(uri, mode: LaunchMode.externalApplication)
+                  .catchError((_) => false);
+            }
             return NavigationDecision.prevent;
           }
           return NavigationDecision.navigate;
@@ -220,13 +250,21 @@ class BrowserTab {
     final platform = controller.platform;
     if (platform is AndroidWebViewController) {
       platform.setMediaPlaybackRequiresUserGesture(false);
+      // Cookie pihak ketiga dibutuhkan untuk login (Google, dll.)
+      try {
+        final cm = WebViewCookieManager().platform;
+        if (cm is AndroidWebViewCookieManager) {
+          cm.setAcceptThirdPartyCookies(platform, true);
+        }
+      } catch (_) {}
     }
 
     if (Store.desktopDefault) {
       desktop = true;
       uaName = 'Desktop Chrome';
-      controller.setUserAgent(kDesktopUA);
+      _customUA = kDesktopUA;
     }
+    controller.setUserAgent(currentUA);
 
     if (restoreUrl != null && restoreUrl.isNotEmpty) {
       url = restoreUrl;
@@ -239,6 +277,8 @@ class BrowserTab {
   }
 
   String get host => hostOf(url);
+
+  String get currentUA => _customUA ?? Store.cleanUA;
 
   /// Ubah input pengguna jadi URL atau pencarian.
   static String resolve(String input) {
@@ -290,7 +330,8 @@ class BrowserTab {
   Future<void> setUA(String name, String? ua) async {
     uaName = name;
     desktop = ua == kDesktopUA;
-    await controller.setUserAgent(ua);
+    _customUA = ua;
+    await controller.setUserAgent(currentUA);
     if (!isHome) await controller.reload();
     onChanged();
   }
@@ -318,6 +359,18 @@ class BrowserTab {
         await controller.runJavaScript(sn);
       } catch (_) {}
     }
+  }
+
+  /// Ambil tangkapan layar tab (untuk pratinjau di daftar tab).
+  Future<void> capture() async {
+    if (incognito || isHome) return;
+    try {
+      final ro = captureKey.currentContext?.findRenderObject();
+      if (ro is! RenderRepaintBoundary) return;
+      final img = await ro.toImage(pixelRatio: 0.4);
+      final bd = await img.toByteData(format: ui.ImageByteFormat.png);
+      if (bd != null) thumb = bd.buffer.asUint8List();
+    } catch (_) {}
   }
 
   // ---------- Cari di halaman ----------

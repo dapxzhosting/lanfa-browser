@@ -50,3 +50,11 @@ Menu → **DevTools**:
   - Tidak didukung WebView Android: background/service worker, popup, halaman opsi, `webRequest`/`declarativeNetRequest` (adblock penuh).
 - Menu tekan-lama pada link/gambar: buka di tab baru/privat, salin, bagikan, buka di app lain
 - Halaman beranda kustom, terjemahkan halaman (Google Translate), buka di app lain, mode layar penuh
+
+## Perbaikan v1.4.0
+- **Popup & halaman opsi ekstensi Chrome**: tombol *Buka* / *Opsi* di Menu → Ekstensi → Chrome Web Store (disajikan lewat server lokal 127.0.0.1 + shim `chrome.*`). Background script tetap tidak dijalankan.
+- **Login Google**: User-Agent bersih bergaya Chrome (tanpa `wv`) + cookie pihak ketiga diaktifkan.
+- **Favicon & pratinjau tab**: ikon dari halaman → Google → DuckDuckGo; pratinjau tab diambil dari tangkapan layar halaman.
+- **Performa**: progress bar terpisah, rebuild UI dibatasi, hanya tab aktif yang dirender, data bookmark/riwayat di-cache.
+- **Unduhan**: memakai DownloadManager Android (notifikasi, folder Download, halaman Unduhan). Patch native: `bash tool/apply_native.sh` (otomatis lewat setup.sh dan workflow).
+- **Dialog konfirmasi** untuk semua aksi destruktif/berisiko (hapus riwayat/bookmark/cache, tutup semua tab, hapus ekstensi, unduh, buka aplikasi lain, pasang ekstensi).

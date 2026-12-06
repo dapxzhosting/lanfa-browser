@@ -6,8 +6,11 @@ import 'package:path_provider/path_provider.dart';
 import 'extensions.dart';
 
 /// Shim `chrome.*` / `browser.*` minimal untuk content script.
-const _chromeShim = r"""window.__lanfaChrome=window.__lanfaChrome||function(id,manifest,msgs){
+const _chromeShim = r"""window.__lanfaChrome=window.__lanfaChrome||function(id,manifest,msgs,base){
 var P='__lx_'+id+'_';
+function cbw(p,cb){if(cb){p.then(function(r){cb(r);});return undefined;}return p;}
+function host(op,data){return new Promise(function(res){var h=window.LanfaHost;if(!h){res(undefined);return;}var rid=String(Math.random());window.__lanfaPend=window.__lanfaPend||{};window.__lanfaPend[rid]=res;data=data||{};data.id=rid;data.op=op;h.postMessage(JSON.stringify(data));});}
+window.__lanfaResolve=window.__lanfaResolve||function(rid,s){var p=window.__lanfaPend&&window.__lanfaPend[rid];if(p){delete window.__lanfaPend[rid];try{p(JSON.parse(s));}catch(e){p(s);}}};
 function ls(){try{return window.localStorage;}catch(e){return null;}}
 function mkArea(name){
  function read(){var s=ls();if(!s)return {};try{return JSON.parse(s.getItem(P+name)||'{}');}catch(e){return {};}}
@@ -26,12 +29,12 @@ function ev(){var l=[];return {addListener:function(f){l.push(f);},removeListene
 var runtime={
  id:id,
  getManifest:function(){return manifest;},
- getURL:function(p){return 'about:blank#'+id+'/'+String(p).replace(/^\//,'');},
+ getURL:function(p){var q=String(p).replace(/^\//,'');return base?base+q:'about:blank#'+id+'/'+q;},
  sendMessage:function(){var a=[].slice.call(arguments);var cb=typeof a[a.length-1]==='function'?a.pop():null;if(cb){setTimeout(function(){cb(undefined);},0);return undefined;}return Promise.resolve(undefined);},
  onMessage:ev(),onInstalled:ev(),onStartup:ev(),onConnect:ev(),
  connect:function(){return {postMessage:function(){},onMessage:ev(),onDisconnect:ev(),disconnect:function(){}};},
  getPlatformInfo:function(cb){var r={os:'android',arch:'arm64'};if(cb){cb(r);return;}return Promise.resolve(r);},
- openOptionsPage:function(){},
+ openOptionsPage:function(cb){return cbw(host('openOptions',{ext:id}),cb);},
  lastError:undefined
 };
 return {
@@ -39,7 +42,9 @@ return {
  extension:{getURL:runtime.getURL,inIncognitoContext:false,getBackgroundPage:function(){return null;}},
  storage:{local:mkArea('local'),sync:mkArea('sync'),session:mkArea('session'),managed:mkArea('managed'),onChanged:ev()},
  i18n:{getMessage:function(n,subs){var m=msgs[n];if(!m){var lk=String(n).toLowerCase();for(var k in msgs){if(k.toLowerCase()===lk){m=msgs[k];break;}}}if(!m)return '';var s=m.message||'';if(subs!=null){[].concat(subs).forEach(function(v,i){s=s.split('$'+(i+1)).join(v);});}return s;},getUILanguage:function(){return navigator.language;}},
- tabs:{query:function(q,cb){var r=[{id:1,url:location.href,title:document.title,active:true}];if(cb){cb(r);return;}return Promise.resolve(r);},sendMessage:function(){}},
+ tabs:{query:function(q,cb){var t=window.__lanfaTab||{url:location.href,title:document.title};return cbw(Promise.resolve([{id:1,active:true,url:t.url,title:t.title}]),cb);},create:function(o,cb){return cbw(host('openTab',{url:o&&o.url}),cb);},update:function(a,b,c){var o=(typeof a==='object')?a:b;var cb=typeof c==='function'?c:(typeof b==='function'?b:null);return cbw(host('openTab',{url:o&&o.url}),cb);},sendMessage:function(){var a=[].slice.call(arguments);var cb=typeof a[a.length-1]==='function'?a.pop():null;return cbw(Promise.resolve(undefined),cb);},executeScript:function(){var a=[].slice.call(arguments);var cb=typeof a[a.length-1]==='function'?a.pop():null;var d=a.length>1?a[1]:a[0];return cbw(host('exec',{code:(d&&d.code)||''}).then(function(r){return [r];}),cb);}},
+ windows:{create:function(o,cb){return cbw(host('openTab',{url:o&&o.url}),cb);}},
+ scripting:{executeScript:function(o,cb){var p;if(o&&o.func){p=host('exec',{code:'('+o.func.toString()+').apply(null,'+JSON.stringify(o.args||[])+')'});}else if(o&&o.files){p=host('execFiles',{ext:id,files:o.files});}else{p=Promise.resolve(undefined);}return cbw(p.then(function(r){return [{result:r}];}),cb);}},
  alarms:{create:function(){},clear:function(){},onAlarm:ev()},
  action:{},browserAction:{},
  permissions:{contains:function(p,cb){if(cb){cb(true);return;}return Promise.resolve(true);},request:function(p,cb){if(cb){cb(true);return;}return Promise.resolve(true);}}
@@ -78,6 +83,8 @@ class ChromeExt {
   final Map<String, dynamic> msgs;
   final List<String> warnings;
   final Uint8List? icon;
+  final String? popup;
+  final String? options;
 
   ChromeExt({
     required this.id,
@@ -89,6 +96,8 @@ class ChromeExt {
     required this.msgs,
     required this.warnings,
     this.icon,
+    this.popup,
+    this.options,
     this.enabled = true,
   });
 
@@ -103,6 +112,8 @@ class ChromeExt {
         'msgs': msgs,
         'warnings': warnings,
         'icon': icon == null ? null : base64Encode(icon!),
+        'popup': popup,
+        'options': options,
       };
 
   factory ChromeExt.fromJson(Map<String, dynamic> j) => ChromeExt(
@@ -118,6 +129,8 @@ class ChromeExt {
         msgs: Map<String, dynamic>.from((j['msgs'] ?? {}) as Map),
         warnings: ((j['warnings'] ?? []) as List).map((e) => e.toString()).toList(),
         icon: j['icon'] == null ? null : base64Decode(j['icon'] as String),
+        popup: j['popup'] as String?,
+        options: j['options'] as String?,
       );
 }
 
@@ -125,14 +138,14 @@ class ChromeExtStore {
   static final List<ChromeExt> _all = [];
   static List<ChromeExt> get all => List.unmodifiable(_all);
 
-  static Future<Directory> _root() async {
+  static Future<Directory> root() async {
     final b = await getApplicationSupportDirectory();
     return Directory('${b.path}/chrome_ext');
   }
 
   static Future<void> init() async {
     try {
-      final d = await _root();
+      final d = await root();
       if (!d.existsSync()) return;
       for (final e in d.listSync()) {
         if (e is! Directory) continue;
@@ -143,13 +156,14 @@ class ChromeExtStore {
               Map<String, dynamic>.from(jsonDecode(f.readAsStringSync()) as Map)));
         } catch (_) {}
       }
+      if (_all.isNotEmpty) await ChromeExtServer.ensure();
     } catch (_) {}
   }
 
   static bool isInstalled(String id) => _all.any((e) => e.id == id);
 
   static Future<void> _save(ChromeExt e) async {
-    final r = await _root();
+    final r = await root();
     final d = Directory('${r.path}/${e.id}');
     await d.create(recursive: true);
     await File('${d.path}/meta.json').writeAsString(jsonEncode(e.toJson()));
@@ -162,7 +176,7 @@ class ChromeExtStore {
 
   static Future<void> remove(ChromeExt e) async {
     _all.removeWhere((x) => x.id == e.id);
-    final r = await _root();
+    final r = await root();
     final d = Directory('${r.path}/${e.id}');
     if (await d.exists()) await d.delete(recursive: true);
   }
@@ -255,6 +269,15 @@ class ChromeExtStore {
     return s;
   }
 
+  static String? _sub(Map<String, dynamic> mf, String key, String sub) {
+    final v = mf[key];
+    if (v is Map) {
+      final p = v[sub];
+      if (p is String && p.isNotEmpty) return _norm(p);
+    }
+    return null;
+  }
+
   static Future<ChromeExt> installFromStore(String id) async {
     final crx = await download(id);
     return installFromBytes(crx, id);
@@ -306,13 +329,7 @@ class ChromeExtStore {
 
     final warnings = <String>[];
     if (mf['background'] != null) {
-      warnings.add('Background script / service worker tidak didukung.');
-    }
-    if (mf['action'] != null || mf['browser_action'] != null || mf['page_action'] != null) {
-      warnings.add('Popup ekstensi tidak didukung.');
-    }
-    if (mf['options_page'] != null || mf['options_ui'] != null) {
-      warnings.add('Halaman opsi tidak didukung.');
+      warnings.add('Background script / service worker tidak dijalankan; fitur yang bergantung padanya bisa tidak berfungsi.');
     }
     final perms = [...((mf['permissions'] ?? []) as List), ...((mf['host_permissions'] ?? []) as List)]
         .map((e) => e.toString())
@@ -322,6 +339,14 @@ class ChromeExtStore {
     }
     if (groups.isEmpty) {
       warnings.add('Tidak ada content script, jadi ekstensi ini tidak akan mengubah halaman apa pun di Lanfa.');
+    }
+
+    final popup = _sub(mf, 'action', 'default_popup') ??
+        _sub(mf, 'browser_action', 'default_popup') ??
+        _sub(mf, 'page_action', 'default_popup');
+    String? options = _sub(mf, 'options_ui', 'page');
+    if (options == null && mf['options_page'] is String) {
+      options = _norm(mf['options_page'] as String);
     }
 
     Uint8List? icon;
@@ -349,7 +374,21 @@ class ChromeExtStore {
       msgs: msgs,
       warnings: warnings,
       icon: icon,
+      popup: (popup != null && files.containsKey(popup)) ? popup : null,
+      options: (options != null && files.containsKey(options)) ? options : null,
     );
+
+    // Simpan semua file ekstensi (untuk popup/opsi lewat server lokal)
+    final r = await root();
+    final fdir = Directory('${r.path}/$id/files');
+    if (await fdir.exists()) await fdir.delete(recursive: true);
+    for (final e in files.entries) {
+      if (e.key.contains('..') || e.key.endsWith('/')) continue;
+      final f = File('${fdir.path}/${e.key}');
+      await f.create(recursive: true);
+      await f.writeAsBytes(e.value);
+    }
+    await ChromeExtServer.ensure();
 
     _all.removeWhere((e) => e.id == id);
     _all.add(ext);
@@ -366,7 +405,7 @@ class ChromeExtStore {
         if (!g.matchesUrl(url)) continue;
         final b = StringBuffer(_chromeShim)..write(ExtStore.shim);
         b.write(
-            '(function(){var chrome=window.__lanfaChrome(${jsonEncode(e.id)},${jsonEncode(e.manifest)},${jsonEncode(e.msgs)});var browser=chrome;try{\n');
+            '(function(){var chrome=window.__lanfaChrome(${jsonEncode(e.id)},${jsonEncode(e.manifest)},${jsonEncode(e.msgs)},${jsonEncode(ChromeExtServer.baseFor(e.id))});var browser=chrome;try{\n');
         for (final c in g.css) {
           b.write('GM_addStyle(${jsonEncode(c)});\n');
         }
@@ -380,5 +419,100 @@ class ChromeExtStore {
       }
     }
     return out;
+  }
+}
+
+/// Server HTTP lokal (127.0.0.1) untuk menyajikan file ekstensi:
+/// dipakai popup/halaman opsi dan chrome.runtime.getURL().
+class ChromeExtServer {
+  static HttpServer? _srv;
+  static String tabUrl = '';
+  static String tabTitle = '';
+
+  static int get port => _srv?.port ?? 0;
+
+  static Future<void> ensure() async {
+    if (_srv != null) return;
+    try {
+      _srv = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      _srv!.listen(_handle, onError: (_) {});
+    } catch (_) {}
+  }
+
+  static String baseFor(String id) =>
+      _srv == null ? '' : 'http://127.0.0.1:${_srv!.port}/$id/';
+
+  static const _mime = <String, String>{
+    'html': 'text/html; charset=utf-8',
+    'htm': 'text/html; charset=utf-8',
+    'js': 'application/javascript; charset=utf-8',
+    'mjs': 'application/javascript; charset=utf-8',
+    'css': 'text/css; charset=utf-8',
+    'json': 'application/json; charset=utf-8',
+    'png': 'image/png',
+    'jpg': 'image/jpeg',
+    'jpeg': 'image/jpeg',
+    'gif': 'image/gif',
+    'svg': 'image/svg+xml',
+    'webp': 'image/webp',
+    'ico': 'image/x-icon',
+    'woff': 'font/woff',
+    'woff2': 'font/woff2',
+    'ttf': 'font/ttf',
+    'otf': 'font/otf',
+    'txt': 'text/plain; charset=utf-8',
+    'mp3': 'audio/mpeg',
+    'wav': 'audio/wav',
+    'mp4': 'video/mp4',
+  };
+
+  static Future<void> _notFound(HttpRequest r) async {
+    r.response.statusCode = 404;
+    await r.response.close();
+  }
+
+  static Future<void> _handle(HttpRequest r) async {
+    try {
+      final segs = r.uri.pathSegments;
+      if (segs.length < 2 || segs.contains('..')) return _notFound(r);
+      final id = segs.first;
+      ChromeExt? ext;
+      for (final e in ChromeExtStore.all) {
+        if (e.id == id) ext = e;
+      }
+      if (ext == null) return _notFound(r);
+      final root = await ChromeExtStore.root();
+      final f = File('${root.path}/$id/files/${segs.skip(1).join('/')}');
+      if (!await f.exists()) return _notFound(r);
+
+      final name = segs.last.toLowerCase();
+      final dot = name.lastIndexOf('.');
+      final kind = dot >= 0 ? name.substring(dot + 1) : '';
+      r.response.headers.set('Access-Control-Allow-Origin', '*');
+      r.response.headers.set('Cache-Control', 'no-store');
+      r.response.headers.contentType =
+          ContentType.parse(_mime[kind] ?? 'application/octet-stream');
+
+      if (kind == 'html' || kind == 'htm') {
+        var html = utf8.decode(await f.readAsBytes(), allowMalformed: true);
+        final inject = '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            '<script>$_chromeShim'
+            'window.__lanfaTab=${jsonEncode({'url': tabUrl, 'title': tabTitle})};'
+            'window.chrome=window.browser=window.__lanfaChrome(${jsonEncode(id)},${jsonEncode(ext.manifest)},${jsonEncode(ext.msgs)},${jsonEncode(baseFor(id))});'
+            'window.close=function(){if(window.LanfaHost)LanfaHost.postMessage(JSON.stringify({op:"close"}));};'
+            '</script>';
+        final m = RegExp(r'<head[^>]*>', caseSensitive: false).firstMatch(html);
+        html = m != null ? html.replaceRange(m.end, m.end, inject) : inject + html;
+        r.response.write(html);
+      } else {
+        await r.response.addStream(f.openRead());
+      }
+      await r.response.close();
+    } catch (_) {
+      try {
+        r.response.statusCode = 500;
+        await r.response.close();
+      } catch (_) {}
+    }
   }
 }
