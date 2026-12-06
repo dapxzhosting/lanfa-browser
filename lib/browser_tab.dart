@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
+import 'chrome_ext.dart';
 import 'extensions.dart';
 import 'store.dart';
 
@@ -61,6 +62,9 @@ setTimeout(function(){box.remove();},1500);
 document.addEventListener('click',onClick,true);window.__lanfaInsp=true;
 })();""";
 
+const _ctxJs =
+    r'''(function(){if(window.__lanfaCtx)return;window.__lanfaCtx=true;document.addEventListener("contextmenu",function(e){var t=e.target;var a=t.closest?t.closest("a[href]"):null;var im=t.closest?t.closest("img"):null;if(!a&&!im)return;LanfaDev.postMessage(JSON.stringify({type:"ctx",href:a?a.href:"",img:im?(im.currentSrc||im.src):""}));},true);})();''';
+
 const _erudaJs =
     r'''(function(){if(window.eruda){eruda.show();return;}var s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/eruda@3.4.1/eruda.js";s.onload=function(){eruda.init();eruda.show();};s.onerror=function(){console.error("Gagal memuat Eruda (cek internet / CSP situs)");};document.head.appendChild(s);})();''';
 
@@ -99,6 +103,7 @@ class BrowserTab {
   final bool incognito;
   final VoidCallback onChanged;
   final VoidCallback? onInspected;
+  final void Function(Map<String, dynamic> info)? onContextMenu;
   final void Function(String msg)? onMessage;
   late final WebViewController controller;
 
@@ -125,6 +130,7 @@ class BrowserTab {
     required this.onChanged,
     this.onMessage,
     this.onInspected,
+    this.onContextMenu,
     this.incognito = false,
     String? initialUrl,
     String? restoreUrl,
@@ -196,11 +202,17 @@ class BrowserTab {
 
     // Channel untuk inspector elemen
     controller.addJavaScriptChannel('LanfaDev', onMessageReceived: (m) {
+      Map<String, dynamic> data;
       try {
-        inspected = Map<String, dynamic>.from(jsonDecode(m.message) as Map);
+        data = Map<String, dynamic>.from(jsonDecode(m.message) as Map);
       } catch (_) {
         return;
       }
+      if (data['type'] == 'ctx') {
+        onContextMenu?.call(data);
+        return;
+      }
+      inspected = data;
       devTick.value++;
       onInspected?.call();
     });
@@ -284,18 +296,26 @@ class BrowserTab {
   }
 
   Future<void> _inject() async {
-    final js = StringBuffer();
+    final js = StringBuffer(_ctxJs);
     if (Store.webDark) js.write(_darkJs);
     if (Store.adBlock) js.write(_adJs);
     if (Store.textSize != 100) {
       js.write(
           "document.documentElement.style.webkitTextSizeAdjust='${Store.textSize}%';");
     }
-    final ext = ExtStore.buildInjection(url);
-    if (ext.isNotEmpty) js.write(ext);
-    if (js.isNotEmpty) {
+    try {
+      await controller.runJavaScript(js.toString());
+    } catch (_) {}
+
+    // Ekstensi: tiap potongan dijalankan terpisah agar error satu script
+    // tidak mematikan yang lain.
+    final snippets = <String>[
+      ...ExtStore.injections(url),
+      ...ChromeExtStore.injections(url),
+    ];
+    for (final sn in snippets) {
       try {
-        await controller.runJavaScript(js.toString());
+        await controller.runJavaScript(sn);
       } catch (_) {}
     }
   }

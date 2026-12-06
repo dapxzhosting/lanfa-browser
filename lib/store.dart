@@ -71,6 +71,9 @@ class Store {
   static int get textSize => _p.getInt('textsize') ?? 100;
   static void setTextSize(int v) => _p.setInt('textsize', v);
 
+  static String get homepage => _p.getString('homepage') ?? '';
+  static void setHomepage(String v) => _p.setString('homepage', v);
+
   static bool get usbDebug => _p.getBool('usbdebug') ?? false;
   static void setUsbDebug(bool v) => _p.setBool('usbdebug', v);
 

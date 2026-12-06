@@ -44,3 +44,9 @@ Menu → **DevTools**:
 - **Jaringan**: daftar resource (Resource Timing API): tipe, durasi, ukuran, status
 - **Storage**: localStorage, sessionStorage, cookie (+ hapus)
 - **Alat**: ganti User-Agent, designMode, outline elemen, USB debugging (`chrome://inspect`), info halaman
+
+## Ekstensi Chrome & fitur ala Chrome (v1.3.0)
+- **Ekstensi Chrome Web Store**: buka store dari Menu → Ekstensi, atau kunjungi halaman ekstensi lalu ketuk **Pasang** di banner. Lanfa mengunduh CRX, membaca `manifest.json`, dan menjalankan *content script* (JS/CSS) + shim `chrome.storage / runtime / i18n`.
+  - Tidak didukung WebView Android: background/service worker, popup, halaman opsi, `webRequest`/`declarativeNetRequest` (adblock penuh).
+- Menu tekan-lama pada link/gambar: buka di tab baru/privat, salin, bagikan, buka di app lain
+- Halaman beranda kustom, terjemahkan halaman (Google Translate), buka di app lain, mode layar penuh

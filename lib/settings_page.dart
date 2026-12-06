@@ -16,6 +16,32 @@ class _SettingsPageState extends State<SettingsPage> {
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(m)));
 
+  Future<void> _editHome() async {
+    final ctl = TextEditingController(text: Store.homepage);
+    final r = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Halaman beranda'),
+        content: TextField(
+          controller: ctl,
+          keyboardType: TextInputType.url,
+          decoration: const InputDecoration(
+              hintText: 'https://contoh.com (kosong = beranda Lanfa)'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctl.text.trim()),
+              child: const Text('Simpan')),
+        ],
+      ),
+    );
+    if (r == null) return;
+    setState(() {
+      Store.setHomepage(r.isEmpty || r.contains('://') ? r : 'https://$r');
+    });
+  }
+
   Widget _section(String title, List<Widget> children) {
     final cs = Theme.of(context).colorScheme;
     return Padding(
@@ -155,6 +181,16 @@ class _SettingsPageState extends State<SettingsPage> {
                 },
               ),
             ]),
+            _section('Beranda', [
+              ListTile(
+                leading: const Icon(Icons.home_outlined),
+                title: const Text('Halaman beranda'),
+                subtitle: Text(Store.homepage.isEmpty
+                    ? 'Beranda Lanfa (default)'
+                    : Store.homepage),
+                onTap: _editHome,
+              ),
+            ]),
             _section('Privasi', [
               ListTile(
                 leading: const Icon(Icons.history),
@@ -184,7 +220,7 @@ class _SettingsPageState extends State<SettingsPage> {
             _section('Tentang', [
               const ListTile(
                 leading: Icon(Icons.info_outline),
-                title: Text('Lanfa Browser 1.2.0'),
+                title: Text('Lanfa Browser 1.3.0'),
                 subtitle: Text('Flutter • Engine: Android WebView'),
               ),
             ]),

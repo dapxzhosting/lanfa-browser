@@ -63,7 +63,7 @@ class ExtStore {
   // ---- Pencocokan URL (gaya Chrome: *://*.contoh.com/*) ----
   static final Map<String, RegExp> _cache = {};
 
-  static bool _match(String pattern, String url) {
+  static bool matchPattern(String pattern, String url) {
     final p = pattern.trim();
     if (p.isEmpty) return false;
     if (p == '<all_urls>' || p == '*') return true;
@@ -82,10 +82,10 @@ class ExtStore {
   }
 
   static bool appliesTo(UserScript s, String url) =>
-      s.matches.any((p) => _match(p, url));
+      s.matches.any((p) => matchPattern(p, url));
 
   // ---- Pembuatan kode injeksi ----
-  static const _shim =
+  static const shim =
       'window.GM_addStyle=function(c){var s=document.createElement("style");s.textContent=c;(document.head||document.documentElement).appendChild(s);return s;};window.GM_log=console.log.bind(console);';
 
   static String _wrap(UserScript s) {
@@ -93,17 +93,17 @@ class ExtStore {
     return 'try{(function(){\n$body\n})();}catch(e){console.error("[Ekstensi: " + ${jsonEncode(s.name)} + "]", e);}\n';
   }
 
-  /// Kode semua ekstensi aktif yang cocok dengan [url] (kosong jika tidak ada).
-  static String buildInjection(String url) {
-    final act = all()
+  /// Satu potongan kode per ekstensi aktif yang cocok (dijalankan terpisah
+  /// supaya error sintaks di satu script tidak merusak yang lain).
+  static List<String> injections(String url) {
+    return all()
         .where((s) => s.enabled && !s.manual && appliesTo(s, url))
+        .map((s) => shim + _wrap(s))
         .toList();
-    if (act.isEmpty) return '';
-    return _shim + act.map(_wrap).join();
   }
 
   /// Kode untuk dijalankan manual (tombol "Jalankan sekarang").
-  static String manualCode(UserScript s) => _shim + _wrap(s);
+  static String manualCode(UserScript s) => shim + _wrap(s);
 
   // ---- Impor .user.js ----
   static UserScript? parseUserJs(String src) {
