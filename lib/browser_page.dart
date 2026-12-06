@@ -3,6 +3,9 @@ import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'browser_tab.dart';
+import 'devtools.dart';
+import 'extensions.dart';
+import 'extensions_page.dart';
 import 'settings_page.dart';
 import 'store.dart';
 import 'widgets.dart';
@@ -59,7 +62,10 @@ class _BrowserPageState extends State<BrowserPage> {
     } else {
       for (final u in saved.take(10)) {
         _tabs.add(BrowserTab(_nextId++,
-            onChanged: _refresh, onMessage: _snack, restoreUrl: u));
+            onChanged: _refresh,
+            onMessage: _snack,
+            onInspected: _onInspected,
+            restoreUrl: u));
       }
       _current = Store.savedIndex.clamp(0, _tabs.length - 1).toInt();
       tab.ensureLoaded();
@@ -129,7 +135,11 @@ class _BrowserPageState extends State<BrowserPage> {
   // ---------- Tab ----------
   void _newTab({String? url, bool incognito = false}) {
     final t = BrowserTab(_nextId++,
-        onChanged: _refresh, onMessage: _snack, incognito: incognito, initialUrl: url);
+        onChanged: _refresh,
+        onMessage: _snack,
+        onInspected: _onInspected,
+        incognito: incognito,
+        initialUrl: url);
     setState(() {
       _tabs.add(t);
       _current = _tabs.length - 1;
@@ -188,6 +198,33 @@ class _BrowserPageState extends State<BrowserPage> {
     } else {
       SystemNavigator.pop();
     }
+  }
+
+  // ---------- Ekstensi & DevTools ----------
+  void _onInspected() {
+    if (mounted) _openDevTools(initial: 1);
+  }
+
+  void _openDevTools({int initial = 0}) {
+    if (tab.isHome) {
+      _snack('Buka halaman web dulu');
+      return;
+    }
+    showDevTools(context, tab, initial: initial);
+  }
+
+  Future<void> _openExtensions() async {
+    final changed = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ExtensionsPage(
+          currentUrl: tab.isHome ? '' : tab.url,
+          onRun: (s) => tab.runScript(ExtStore.manualCode(s)),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (changed == true && !tab.isHome) tab.reloadPage();
   }
 
   // ---------- Cari di halaman ----------
@@ -626,6 +663,8 @@ class _BrowserPageState extends State<BrowserPage> {
             Store.setAdBlock(!Store.adBlock);
             if (inPage) t.reloadPage();
           }, active: Store.adBlock),
+          _Act(Icons.extension_rounded, 'Ekstensi', _openExtensions),
+          _Act(Icons.bug_report_outlined, 'DevTools', () => _openDevTools(), enabled: inPage),
           _Act(Icons.settings_outlined, 'Pengaturan', _openSettings),
         ];
         return SafeArea(

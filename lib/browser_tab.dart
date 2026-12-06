@@ -3,11 +3,24 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
+import 'extensions.dart';
 import 'store.dart';
 
 const String kDesktopUA =
     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) '
     'Chrome/124.0.0.0 Safari/537.36';
+
+const Map<String, String?> kUaPresets = {
+  'Default': null,
+  'Desktop Chrome': kDesktopUA,
+  'iPhone Safari':
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 '
+          '(KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
+  'Googlebot':
+      'Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 '
+          '(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36 '
+          '(compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+};
 
 const _okSchemes = ['http', 'https', 'about', 'data', 'blob', 'file', 'javascript'];
 
@@ -29,6 +42,28 @@ const _darkJs =
 const _adJs =
     r'''(function(){if(document.getElementById("lanfa-ads"))return;var s=document.createElement("style");s.id="lanfa-ads";s.textContent=".adsbygoogle,ins.adsbygoogle,[id^=google_ads],iframe[src*=doubleclick],iframe[src*=googlesyndication],[aria-label=Advertisement],[class*=ad-banner],[class*=adbox],[id*=ad-container],[data-ad-slot]{display:none!important}";(document.head||document.documentElement).appendChild(s);})();''';
 
+// Pemilih elemen (inspector). Hasil dikirim lewat channel "LanfaDev".
+const _inspectJs = r"""(function(){
+if(window.__lanfaInsp){return;}
+function sel(el){if(el.id)return '#'+el.id;var p=[];while(el&&el.nodeType===1&&p.length<5){var s=el.tagName.toLowerCase();if(el.classList.length)s+='.'+[].slice.call(el.classList).slice(0,2).join('.');p.unshift(s);if(el.id)break;el=el.parentElement;}return p.join(' > ');}
+var box=document.createElement('div');
+box.style.cssText='position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #6c5ce7;background:rgba(108,92,231,.2);display:none';
+document.documentElement.appendChild(box);
+function onClick(e){
+e.preventDefault();e.stopPropagation();
+var el=e.target;var r=el.getBoundingClientRect();
+box.style.display='block';box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';
+var cs=getComputedStyle(el);
+LanfaDev.postMessage(JSON.stringify({tag:el.tagName.toLowerCase(),id:el.id||'',cls:(el.className&&el.className.toString())||'',sel:sel(el),w:Math.round(r.width),h:Math.round(r.height),color:cs.color,bg:cs.backgroundColor,font:cs.fontSize+' '+cs.fontFamily,text:(el.innerText||'').slice(0,200),html:el.outerHTML.slice(0,800)}));
+document.removeEventListener('click',onClick,true);window.__lanfaInsp=false;
+setTimeout(function(){box.remove();},1500);
+}
+document.addEventListener('click',onClick,true);window.__lanfaInsp=true;
+})();""";
+
+const _erudaJs =
+    r'''(function(){if(window.eruda){eruda.show();return;}var s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/eruda@3.4.1/eruda.js";s.onload=function(){eruda.init();eruda.show();};s.onerror=function(){console.error("Gagal memuat Eruda (cek internet / CSP situs)");};document.head.appendChild(s);})();''';
+
 bool _isBlocked(Uri u) {
   final h = u.host;
   return _adHosts.any((d) => h == d || h.endsWith('.$d'));
@@ -41,10 +76,29 @@ bool _isDownload(Uri u) {
   return _downloadExt.contains(p.substring(i + 1));
 }
 
+String _unwrap(Object r) {
+  final s = r.toString();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    try {
+      final d = jsonDecode(s);
+      if (d is String) return d;
+    } catch (_) {}
+  }
+  return s;
+}
+
+class LogLine {
+  final String level; // log/info/warning/error/debug, in, out
+  final String text;
+  final DateTime time;
+  LogLine(this.level, this.text) : time = DateTime.now();
+}
+
 class BrowserTab {
   final int id;
   final bool incognito;
   final VoidCallback onChanged;
+  final VoidCallback? onInspected;
   final void Function(String msg)? onMessage;
   late final WebViewController controller;
 
@@ -60,10 +114,17 @@ class BrowserTab {
   String errorText = '';
   String? _pending;
 
+  // DevTools
+  final List<LogLine> logs = [];
+  final ValueNotifier<int> devTick = ValueNotifier(0);
+  Map<String, dynamic>? inspected;
+  String uaName = 'Default';
+
   BrowserTab(
     this.id, {
     required this.onChanged,
     this.onMessage,
+    this.onInspected,
     this.incognito = false,
     String? initialUrl,
     String? restoreUrl,
@@ -77,6 +138,8 @@ class BrowserTab {
           loading = true;
           isHome = false;
           hasError = false;
+          logs.clear();
+          devTick.value++;
           onChanged();
         },
         onProgress: (p) {
@@ -113,7 +176,6 @@ class BrowserTab {
           final uri = Uri.tryParse(req.url);
           if (uri == null) return NavigationDecision.prevent;
           if (!_okSchemes.contains(uri.scheme)) {
-            // intent:, mailto:, tel:, whatsapp:, dll -> buka aplikasi lain
             launchUrl(uri, mode: LaunchMode.externalApplication)
                 .catchError((_) => false);
             return NavigationDecision.prevent;
@@ -129,6 +191,20 @@ class BrowserTab {
         },
       ));
 
+    // Konsol JavaScript -> panel DevTools
+    controller.setOnConsoleMessage((m) => addLog(m.level.name, m.message));
+
+    // Channel untuk inspector elemen
+    controller.addJavaScriptChannel('LanfaDev', onMessageReceived: (m) {
+      try {
+        inspected = Map<String, dynamic>.from(jsonDecode(m.message) as Map);
+      } catch (_) {
+        return;
+      }
+      devTick.value++;
+      onInspected?.call();
+    });
+
     final platform = controller.platform;
     if (platform is AndroidWebViewController) {
       platform.setMediaPlaybackRequiresUserGesture(false);
@@ -136,6 +212,7 @@ class BrowserTab {
 
     if (Store.desktopDefault) {
       desktop = true;
+      uaName = 'Desktop Chrome';
       controller.setUserAgent(kDesktopUA);
     }
 
@@ -193,9 +270,15 @@ class BrowserTab {
 
   Future<void> stop() => controller.runJavaScript('window.stop();');
 
-  Future<void> setDesktop(bool v) async {
-    desktop = v;
-    await controller.setUserAgent(v ? kDesktopUA : null);
+  Future<void> setDesktop(bool v) => setUA(
+        v ? 'Desktop Chrome' : 'Default',
+        v ? kDesktopUA : null,
+      );
+
+  Future<void> setUA(String name, String? ua) async {
+    uaName = name;
+    desktop = ua == kDesktopUA;
+    await controller.setUserAgent(ua);
     if (!isHome) await controller.reload();
     onChanged();
   }
@@ -208,6 +291,8 @@ class BrowserTab {
       js.write(
           "document.documentElement.style.webkitTextSizeAdjust='${Store.textSize}%';");
     }
+    final ext = ExtStore.buildInjection(url);
+    if (ext.isNotEmpty) js.write(ext);
     if (js.isNotEmpty) {
       try {
         await controller.runJavaScript(js.toString());
@@ -215,7 +300,7 @@ class BrowserTab {
     }
   }
 
-  // Cari di halaman
+  // ---------- Cari di halaman ----------
   Future<void> find(String q, {bool backwards = false}) async {
     if (q.isEmpty) return;
     await controller.runJavaScript(
@@ -224,6 +309,36 @@ class BrowserTab {
 
   Future<void> clearFind() =>
       controller.runJavaScript('window.getSelection().removeAllRanges();');
+
+  // ---------- DevTools ----------
+  void addLog(String level, String text) {
+    logs.add(LogLine(level, text));
+    if (logs.length > 500) logs.removeAt(0);
+    devTick.value++;
+  }
+
+  Future<String> evalString(String js) async {
+    try {
+      return _unwrap(await controller.runJavaScriptReturningResult(js));
+    } catch (e) {
+      return 'Error: $e';
+    }
+  }
+
+  /// Jalankan ekspresi di konsol (scope global).
+  Future<String> evalExpr(String code) => evalString(
+      '(function(){try{var r=(0,eval)(${jsonEncode(code)});if(r===undefined)return "undefined";if(typeof r==="function")return r.toString();if(typeof r==="object"&&r!==null){try{return JSON.stringify(r,null,2);}catch(e){return String(r);}}return String(r);}catch(e){return "Error: "+e;}})()');
+
+  Future<void> runScript(String code) async {
+    try {
+      await controller.runJavaScript(code);
+    } catch (e) {
+      addLog('error', 'Gagal menjalankan script: $e');
+    }
+  }
+
+  Future<void> startInspect() => runScript(_inspectJs);
+  Future<void> loadEruda() => runScript(_erudaJs);
 
   void goHome() {
     isHome = true;

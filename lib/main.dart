@@ -1,10 +1,16 @@
 import 'package:flutter/material.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'browser_page.dart';
 import 'store.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Store.init();
+  if (Store.usbDebug) {
+    try {
+      await AndroidWebViewController.enableDebugging(true);
+    } catch (_) {}
+  }
   runApp(const LanfaBrowserApp());
 }
 

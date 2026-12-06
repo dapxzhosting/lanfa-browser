@@ -29,3 +29,18 @@ Workflow: `.github/workflows/build-apk.yml`
   ```
 - Hasil: APK per arsitektur (`arm64-v8a` untuk hampir semua HP modern).
 - APK ditandatangani debug key (bisa langsung diinstal). Untuk Play Store perlu keystore sendiri.
+
+## Ekstensi (v1.2.0)
+Menu → **Ekstensi**. Berupa *user script* (JS/CSS) seperti Tampermonkey:
+- Tulis sendiri, **impor dari URL** `.user.js` (header `@name`, `@match`, `@include` dibaca otomatis), atau pasang dari **katalog bawaan**.
+- Pola URL gaya Chrome, mis. `*://*.github.com/*`. Pola kosong = hanya dijalankan manual (tombol ▶).
+- Script berjalan setelah halaman selesai dimuat. Tersedia `GM_addStyle()` dan `GM_log()`.
+- Ekstensi Chrome (`.crx`) tidak didukung oleh WebView Android.
+
+## DevTools (v1.2.0)
+Menu → **DevTools**:
+- **Konsol**: log `console.*` + REPL JavaScript
+- **Elemen**: pilih elemen di halaman (selector, ukuran, warna, font, outerHTML), lihat HTML DOM, muat **Eruda**
+- **Jaringan**: daftar resource (Resource Timing API): tipe, durasi, ukuran, status
+- **Storage**: localStorage, sessionStorage, cookie (+ hapus)
+- **Alat**: ganti User-Agent, designMode, outline elemen, USB debugging (`chrome://inspect`), info halaman

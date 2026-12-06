@@ -71,6 +71,13 @@ class Store {
   static int get textSize => _p.getInt('textsize') ?? 100;
   static void setTextSize(int v) => _p.setInt('textsize', v);
 
+  static bool get usbDebug => _p.getBool('usbdebug') ?? false;
+  static void setUsbDebug(bool v) => _p.setBool('usbdebug', v);
+
+  // Akses mentah (dipakai ekstensi)
+  static String? getRaw(String k) => _p.getString(k);
+  static Future<bool> putRaw(String k, String v) => _p.setString(k, v);
+
   // ---- Sesi tab ----
   static List<String> get savedTabs => _p.getStringList('tabs') ?? [];
   static int get savedIndex => _p.getInt('tabIndex') ?? 0;
