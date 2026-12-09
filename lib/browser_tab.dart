@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'chrome_ext.dart';
-import 'extensions.dart';
+import 'extensions.dart' hide UserScript;
 import 'lx_js.dart';
 import 'store.dart';
 
