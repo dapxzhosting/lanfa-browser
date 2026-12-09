@@ -54,6 +54,14 @@ jobs:
             flutter pub get
           fi
 
+      # Fix: AGP baru menolak 'proguard-android.txt' (dipakai flutter_inappwebview_android)
+      - name: Patch flutter_inappwebview_android (proguard-android-optimize)
+        run: |
+          for f in $(find ~/.pub-cache/hosted -path '*flutter_inappwebview_android-*/android/build.gradle'); do
+            sed -i "s/proguard-android\.txt/proguard-android-optimize.txt/g" "$f"
+            echo "Patched $f"
+          done
+
       - name: Terapkan patch native (download manager)
         run: bash tool/apply_native.sh
 
