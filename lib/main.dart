@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:webview_flutter/webview_flutter.dart';
-import 'package:webview_flutter_android/webview_flutter_android.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'browser_page.dart';
 import 'chrome_ext.dart';
 import 'store.dart';
@@ -10,8 +9,9 @@ Future<void> main() async {
   await Store.init();
   await ChromeExtStore.init();
   try {
-    final ua = await WebViewController().getUserAgent();
-    if (ua != null && ua.contains('Chrome/')) {
+    // User-Agent bersih bergaya Chrome (tanpa "wv") agar login Google dll. tidak menolak.
+    final ua = await InAppWebViewController.getDefaultUserAgent();
+    if (ua.contains('Chrome/')) {
       Store.cleanUA = ua
           .replaceAll('; wv', '')
           .replaceAll(RegExp(r'\sBuild/[^;)]+'), '')
@@ -20,7 +20,7 @@ Future<void> main() async {
   } catch (_) {}
   if (Store.usbDebug) {
     try {
-      await AndroidWebViewController.enableDebugging(true);
+      await InAppWebViewController.setWebContentsDebuggingEnabled(true);
     } catch (_) {}
   }
   runApp(const LanfaBrowserApp());

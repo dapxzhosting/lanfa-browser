@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:webview_flutter/webview_flutter.dart';
 import 'browser_tab.dart';
 import 'chrome_ext.dart';
 import 'devtools.dart';
@@ -17,6 +17,7 @@ import 'ui.dart';
 import 'widgets.dart';
 
 const _incognitoBg = Color(0xFF2B2740);
+const _maxLiveTabs = 6;
 
 class _Sug {
   final IconData icon;
@@ -55,6 +56,14 @@ class _BrowserPageState extends State<BrowserPage> {
   bool _pend = false;
   String _sig = '';
 
+  // DevTools (menempel di bawah halaman)
+  bool _devOpen = false;
+  double _devH = 340;
+
+  // Jendela mengambang ekstensi
+  ChromeExt? _fExt;
+  String _fPath = '';
+
   BrowserTab get tab => _tabs[_current];
 
   @override
@@ -70,15 +79,7 @@ class _BrowserPageState extends State<BrowserPage> {
       _newTab();
     } else {
       for (final u in saved.take(10)) {
-        _tabs.add(BrowserTab(_nextId++,
-            onChanged: _refresh,
-            onMessage: _snack,
-            onInspected: _onInspected,
-            onContextMenu: _onContext,
-            onDownload: _download,
-            onExternal: _confirmExternal,
-            onLoaded: _onLoaded,
-            restoreUrl: u));
+        _tabs.add(_mk(restore: u));
       }
       _current = Store.savedIndex.clamp(0, _tabs.length - 1).toInt();
       tab.ensureLoaded();
@@ -93,6 +94,25 @@ class _BrowserPageState extends State<BrowserPage> {
     _addrFocus.dispose();
     _findCtl.dispose();
     super.dispose();
+  }
+
+  BrowserTab _mk({String? url, String? restore, bool incognito = false, int? windowId}) {
+    return BrowserTab(
+      _nextId++,
+      onChanged: _refresh,
+      onMessage: _snack,
+      onDownload: _download,
+      onExternal: _confirmExternal,
+      onLoaded: _onLoaded,
+      onContextMenu: _onContext,
+      onInspected: _onInspected,
+      onPopup: _onPopup,
+      onCloseRequest: _onCloseRequest,
+      incognito: incognito,
+      windowId: windowId,
+      initialUrl: url,
+      restoreUrl: restore,
+    );
   }
 
   // ---------- State helpers ----------
@@ -143,7 +163,7 @@ class _BrowserPageState extends State<BrowserPage> {
   }
 
   void _persist() {
-    final list = _tabs.where((t) => !t.incognito).toList();
+    final list = _tabs.where((t) => !t.incognito && t.windowId == null).toList();
     if (list.isEmpty) {
       Store.saveTabs([], 0);
       return;
@@ -162,31 +182,62 @@ class _BrowserPageState extends State<BrowserPage> {
 
   // ---------- Tab ----------
   void _newTab({String? url, bool incognito = false}) {
-    final t = BrowserTab(_nextId++,
-        onChanged: _refresh,
-        onMessage: _snack,
-        onInspected: _onInspected,
-        onContextMenu: _onContext,
-        onDownload: _download,
-        onExternal: _confirmExternal,
-        onLoaded: _onLoaded,
-        incognito: incognito,
-        initialUrl: url ??
-            ((incognito || Store.homepage.isEmpty) ? null : Store.homepage));
+    final t = _mk(
+      url: url ?? ((incognito || Store.homepage.isEmpty) ? null : Store.homepage),
+      incognito: incognito,
+    );
+    if (_tabs.isNotEmpty) tab.capture();
     setState(() {
       _tabs.add(t);
       _current = _tabs.length - 1;
     });
     _syncAddr();
+    _trimLive();
     _persist();
+  }
+
+  /// Dipanggil WebView saat halaman membuka popup (window.open / login Google).
+  BrowserTab? _onPopup(int windowId, String? url) {
+    if (!mounted) return null;
+    final t = _mk(windowId: windowId, incognito: _tabs.isNotEmpty && tab.incognito);
+    if (_tabs.isNotEmpty) tab.capture();
+    setState(() {
+      _tabs.add(t);
+      _current = _tabs.length - 1;
+    });
+    _syncAddr();
+    _trimLive();
+    return t;
+  }
+
+  void _onCloseRequest(BrowserTab t) {
+    if (!mounted) return;
+    final i = _tabs.indexOf(t);
+    if (i >= 0) _closeTab(i);
   }
 
   void _select(int i) {
     tab.capture();
     setState(() => _current = i);
     tab.ensureLoaded();
+    _trimLive();
     _syncAddr();
     _persist();
+  }
+
+  /// Batasi jumlah WebView yang hidup: tab paling lama tidak dipakai dibuang.
+  void _trimLive() {
+    final live = _tabs.where((t) => t.started && !t.discarded && !t.isHome).toList();
+    var n = live.length;
+    if (n <= _maxLiveTabs) return;
+    live.sort((a, b) => a.lastUsed.compareTo(b.lastUsed));
+    for (final t in live) {
+      if (n <= _maxLiveTabs) break;
+      if (identical(t, tab)) continue;
+      t.discard();
+      if (t.discarded) n--;
+    }
+    if (mounted) setState(() {});
   }
 
   void _closeTab(int i) {
@@ -214,6 +265,10 @@ class _BrowserPageState extends State<BrowserPage> {
   }
 
   Future<void> _onBack() async {
+    if (_fExt != null) {
+      setState(() => _fExt = null);
+      return;
+    }
     if (_fullscreen) {
       _toggleFullscreen();
       return;
@@ -227,8 +282,11 @@ class _BrowserPageState extends State<BrowserPage> {
       return;
     }
     final t = tab;
-    if (!t.isHome && await t.controller.canGoBack()) {
-      await t.controller.goBack();
+    final canBack = t.started && !t.isHome && ((await t.ctrl?.canGoBack()) ?? false);
+    if (canBack) {
+      await t.goBack();
+    } else if (t.windowId != null) {
+      _closeTab(_current);
     } else if (!t.isHome) {
       t.goHome();
     } else if (_tabs.length > 1) {
@@ -238,37 +296,45 @@ class _BrowserPageState extends State<BrowserPage> {
     }
   }
 
-  // ---------- Unduhan, konfirmasi, popup ekstensi ----------
+  // ---------- Unduhan, konfirmasi, popup ----------
   String _fileName(String url) {
     final segs = Uri.tryParse(url)?.pathSegments ?? const <String>[];
     final last = segs.isNotEmpty ? segs.last : '';
     return last.isEmpty ? hostOf(url) : Uri.decodeComponent(last);
   }
 
-  Future<void> _download(String url) async {
+  Future<void> _download(DlRequest r) async {
     if (!mounted) return;
+    final name = (r.filename != null && r.filename!.isNotEmpty) ? r.filename! : _fileName(r.url);
     final ok = await confirm(
       context,
       title: 'Unduh file?',
-      message: '${_fileName(url)}\n${hostOf(url)}',
+      message: '$name\n${hostOf(r.url)}',
       confirmText: 'Unduh',
     );
     if (!ok || !mounted) return;
-    final t = tab;
-    var cookie = t.isHome ? '' : await t.evalString('document.cookie');
-    if (cookie.startsWith('Error:')) cookie = '';
+    var cookie = '';
+    try {
+      final cs = await CookieManager.instance().getCookies(
+        url: WebUri(r.url),
+        webViewController: tab.ctrl,
+      );
+      cookie = cs.map((c) => '${c.name}=${c.value}').join('; ');
+    } catch (_) {}
     try {
       await Downloads.enqueue(
-        url: url,
-        ua: t.currentUA,
+        url: r.url,
+        name: r.filename,
+        ua: r.ua ?? tab.currentUA,
         cookie: cookie,
-        referer: t.isHome ? null : t.url,
+        referer: tab.isHome ? null : tab.url,
+        mime: r.mime,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(
-          content: Text('Mengunduh ${_fileName(url)}'),
+          content: Text('Mengunduh $name'),
           action: SnackBarAction(label: 'Lihat', onPressed: _openDownloads),
         ));
     } catch (e) {
@@ -298,21 +364,60 @@ class _BrowserPageState extends State<BrowserPage> {
     Navigator.push(context, MaterialPageRoute(builder: (_) => const DownloadsPage()));
   }
 
-  void _openExtPage(ChromeExt e, String path) {
+  void _openExternal(String url) {
+    launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication).catchError((_) => false);
+  }
+
+  // ---------- Terjemahan ----------
+  bool _isTranslated(String u) => Uri.tryParse(u)?.host.endsWith('.translate.goog') ?? false;
+
+  String _translateUrl(String url) {
+    final u = Uri.parse(url);
+    final host = u.host.replaceAll('-', '--').replaceAll('.', '-');
+    final q = Map<String, String>.from(u.queryParameters)
+      ..['_x_tr_sl'] = 'auto'
+      ..['_x_tr_tl'] = 'id'
+      ..['_x_tr_hl'] = 'id'
+      ..['_x_tr_pto'] = 'wapp';
+    return Uri(
+      scheme: 'https',
+      host: '$host.translate.goog',
+      port: u.hasPort ? u.port : null,
+      path: u.path.isEmpty ? '/' : u.path,
+      queryParameters: q,
+      fragment: u.fragment.isEmpty ? null : u.fragment,
+    ).toString();
+  }
+
+  String? _origFromTranslate(String url) {
+    final u = Uri.tryParse(url);
+    if (u == null || !u.host.endsWith('.translate.goog')) return null;
+    var h = u.host.substring(0, u.host.length - '.translate.goog'.length);
+    h = h.replaceAll('--', '\u0000').replaceAll('-', '.').replaceAll('\u0000', '-');
+    final q = Map<String, String>.from(u.queryParameters)
+      ..removeWhere((k, _) => k.startsWith('_x_tr_'));
+    return Uri(
+      scheme: 'https',
+      host: h,
+      path: u.path,
+      queryParameters: q.isEmpty ? null : q,
+    ).toString();
+  }
+
+  void _translate() {
     final t = tab;
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => ExtPopupPage(
-          ext: e,
-          path: path,
-          tabUrl: t.isHome ? '' : t.url,
-          tabTitle: t.isHome ? '' : t.title,
-          onOpenTab: (u) => _newTab(url: u),
-          execInTab: (code) => t.evalString(code),
-        ),
-      ),
-    );
+    if (t.isHome) return;
+    if (_isTranslated(t.url)) {
+      _showOriginal();
+    } else {
+      t.translateDismissed = false;
+      t.open(_translateUrl(t.url));
+    }
+  }
+
+  void _showOriginal() {
+    final o = _origFromTranslate(tab.url);
+    if (o != null) tab.open(o);
   }
 
   // ---------- Fitur ala Chrome ----------
@@ -329,17 +434,6 @@ class _BrowserPageState extends State<BrowserPage> {
     } else {
       tab.goHome();
     }
-  }
-
-  void _translate() {
-    final t = tab;
-    if (t.isHome) return;
-    t.open('https://translate.google.com/translate?sl=auto&tl=id&u=${Uri.encodeComponent(t.url)}');
-  }
-
-  void _openExternal(String url) {
-    launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication)
-        .catchError((_) => false);
   }
 
   void _onContext(Map<String, dynamic> m) {
@@ -381,11 +475,11 @@ class _BrowserPageState extends State<BrowserPage> {
                   _snack('Link disalin');
                 }),
                 item(Icons.share_outlined, 'Bagikan link', () => Share.share(href)),
-                item(Icons.download_rounded, 'Unduh link', () => _download(href)),
+                item(Icons.download_rounded, 'Unduh link', () => _download(DlRequest(href))),
               ],
               if (img.isNotEmpty) ...[
                 item(Icons.image_outlined, 'Buka gambar di tab baru', () => _newTab(url: img)),
-                item(Icons.save_alt_rounded, 'Simpan gambar', () => _download(img)),
+                item(Icons.save_alt_rounded, 'Simpan gambar', () => _download(DlRequest(img))),
                 item(Icons.copy, 'Salin URL gambar', () {
                   Clipboard.setData(ClipboardData(text: img));
                   _snack('URL gambar disalin');
@@ -404,51 +498,28 @@ class _BrowserPageState extends State<BrowserPage> {
     if (mounted) setState(() {});
   }
 
-  Widget _storeBanner(ColorScheme cs, String id) {
-    final installed = ChromeExtStore.isInstalled(id);
-    return Container(
-      margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-      padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
-      decoration: BoxDecoration(
-        color: cs.tertiaryContainer,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.extension_rounded, color: cs.onTertiaryContainer, size: 20),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              installed
-                  ? 'Ekstensi ini sudah terpasang di Lanfa'
-                  : 'Ekstensi Chrome terdeteksi',
-              style: TextStyle(color: cs.onTertiaryContainer, fontSize: 13),
-            ),
-          ),
-          if (!installed)
-            FilledButton.tonal(
-              onPressed: () => _installFromStore(id),
-              child: const Text('Pasang'),
-            ),
-        ],
-      ),
-    );
-  }
-
   // ---------- Ekstensi & DevTools ----------
   void _onInspected() {
-    if (mounted) _openDevTools(initial: 1);
+    if (mounted && !_devOpen) setState(() => _devOpen = true);
   }
 
-  void _openDevTools({int initial = 0}) {
+  void _toggleDev() {
     if (tab.isHome) {
       _snack('Buka halaman web dulu');
       return;
     }
-    showDevTools(context, tab, initial: initial);
+    setState(() => _devOpen = !_devOpen);
+  }
+
+  void _showFloating(ChromeExt e, String path) {
+    setState(() {
+      _fExt = e;
+      _fPath = path;
+    });
   }
 
   Future<void> _openExtensions() async {
+    (ChromeExt, String)? pendingFloat;
     String? openUrl;
     final changed = await Navigator.push<bool>(
       context,
@@ -457,11 +528,16 @@ class _BrowserPageState extends State<BrowserPage> {
           currentUrl: tab.isHome ? '' : tab.url,
           onRun: (s) => tab.runScript(ExtStore.manualCode(s)),
           onOpenUrl: (u) => openUrl = u,
-          onExtPage: _openExtPage,
+          onExtPage: (e, p) => pendingFloat = (e, p),
         ),
       ),
     );
     if (!mounted) return;
+    final pf = pendingFloat;
+    if (pf != null) {
+      _showFloating(pf.$1, pf.$2);
+      return;
+    }
     if (openUrl != null) {
       _newTab(url: openUrl);
       return;
@@ -470,9 +546,7 @@ class _BrowserPageState extends State<BrowserPage> {
   }
 
   // ---------- Cari di halaman ----------
-  void _openFind() {
-    setState(() => _finding = true);
-  }
+  void _openFind() => setState(() => _finding = true);
 
   void _closeFind() {
     tab.clearFind();
@@ -487,6 +561,8 @@ class _BrowserPageState extends State<BrowserPage> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final t = tab;
     final showSug = _addrFocus.hasFocus && _addr.text.trim().isNotEmpty;
+    final storeId = (!t.isHome) ? ChromeExtStore.idFrom(t.url) : null;
+    final translated = !t.isHome && _isTranslated(t.url) && !t.translateDismissed;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle(
@@ -522,25 +598,59 @@ class _BrowserPageState extends State<BrowserPage> {
                       : null,
                 ),
                 if (_finding && !_fullscreen) _findBar(cs, t),
-                if (!_fullscreen && !t.isHome && ChromeExtStore.idFrom(t.url) != null)
-                  _storeBanner(cs, ChromeExtStore.idFrom(t.url)!),
+                if (!_fullscreen && storeId != null) _storeBanner(cs, storeId),
+                if (!_fullscreen && translated) _translateBanner(cs, t),
                 Expanded(
-                  child: Stack(
-                    children: [
-                      Positioned.fill(child: _body(t)),
-                      if (showSug) Positioned.fill(child: _suggestions(cs)),
-                      if (_fullscreen)
-                        Positioned(
-                          top: 8,
-                          right: 8,
-                          child: IconButton.filledTonal(
-                            icon: const Icon(Icons.fullscreen_exit_rounded),
-                            onPressed: _toggleFullscreen,
+                  child: LayoutBuilder(
+                    builder: (ctx, cons) => Stack(
+                      children: [
+                        Positioned.fill(
+                          child: IndexedStack(
+                            index: _current,
+                            children: [
+                              for (final x in _tabs)
+                                (x.live || identical(x, t)) ? _body(x) : const SizedBox.shrink(),
+                            ],
                           ),
                         ),
-                    ],
+                        if (showSug) Positioned.fill(child: _suggestions(cs)),
+                        if (_fullscreen)
+                          Positioned(
+                            top: 8,
+                            right: 8,
+                            child: IconButton.filledTonal(
+                              icon: const Icon(Icons.fullscreen_exit_rounded),
+                              onPressed: _toggleFullscreen,
+                            ),
+                          ),
+                        if (_fExt != null)
+                          FloatingExtWindow(
+                            key: ValueKey('fx_${_fExt!.id}_$_fPath'),
+                            ext: _fExt!,
+                            path: _fPath,
+                            tabUrl: t.isHome ? '' : t.url,
+                            tabTitle: t.isHome ? '' : t.title,
+                            area: Size(cons.maxWidth, cons.maxHeight),
+                            onOpenTab: (u) => _newTab(url: u),
+                            execInTab: (c) => t.evalString(c),
+                            onClose: () => setState(() => _fExt = null),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
+                if (_devOpen && !_fullscreen)
+                  DevToolsPanel(
+                    key: ValueKey('dev_${t.id}'),
+                    tab: t,
+                    height: _devH,
+                    onResize: (dy) => setState(() {
+                      _devH = (_devH + dy)
+                          .clamp(160.0, MediaQuery.of(context).size.height * .75)
+                          .toDouble();
+                    }),
+                    onClose: () => setState(() => _devOpen = false),
+                  ),
                 if (!_fullscreen) _bottomBar(cs, t),
               ],
             ),
@@ -551,10 +661,9 @@ class _BrowserPageState extends State<BrowserPage> {
   }
 
   Widget _body(BrowserTab t) {
-    return RepaintBoundary(
-      key: t.captureKey,
-      child: Stack(
+    return Stack(
       children: [
+        if (t.started && !t.discarded) Positioned.fill(child: t.view()),
         if (t.isHome)
           Positioned.fill(
             child: HomeView(
@@ -562,17 +671,74 @@ class _BrowserPageState extends State<BrowserPage> {
               onOpen: (u) => t.open(u),
               onSearchTap: () => _addrFocus.requestFocus(),
             ),
-          )
-        else
-          Positioned.fill(
-            child: WebViewWidget(key: ValueKey('wv_${t.id}'), controller: t.controller),
           ),
-        if (t.hasError)
+        if (t.hasError && !t.isHome)
           Positioned.fill(
             child: ErrorView(message: t.errorText, onRetry: t.reloadPage),
           ),
       ],
-    ));
+    );
+  }
+
+  // ---------- Banner ----------
+  Widget _storeBanner(ColorScheme cs, String id) {
+    final installed = ChromeExtStore.isInstalled(id);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
+      decoration: BoxDecoration(
+        color: cs.tertiaryContainer,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.extension_rounded, color: cs.onTertiaryContainer, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              installed ? 'Ekstensi ini sudah terpasang di Lanfa' : 'Ekstensi Chrome terdeteksi',
+              style: TextStyle(color: cs.onTertiaryContainer, fontSize: 13),
+            ),
+          ),
+          if (!installed)
+            FilledButton.tonal(
+              onPressed: () => _installFromStore(id),
+              child: const Text('Pasang'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _translateBanner(ColorScheme cs, BrowserTab t) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      padding: const EdgeInsets.fromLTRB(14, 2, 2, 2),
+      decoration: BoxDecoration(
+        color: cs.secondaryContainer,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.translate_rounded, color: cs.onSecondaryContainer, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text('Halaman diterjemahkan',
+                style: TextStyle(color: cs.onSecondaryContainer, fontSize: 13)),
+          ),
+          TextButton(onPressed: _showOriginal, child: const Text('Tampilkan asli')),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: 'Tutup',
+            icon: Icon(Icons.close_rounded, size: 20, color: cs.onSecondaryContainer),
+            onPressed: () {
+              t.translateDismissed = true;
+              setState(() {});
+            },
+          ),
+        ],
+      ),
+    );
   }
 
   // ---------- Top bar ----------
@@ -674,6 +840,12 @@ class _BrowserPageState extends State<BrowserPage> {
                 ),
               ),
             ),
+            ValueListenableBuilder<String>(
+              valueListenable: t.findInfo,
+              builder: (_, v, __) => v.isEmpty
+                  ? const SizedBox.shrink()
+                  : Text(v, style: TextStyle(fontSize: 12, color: cs.onSecondaryContainer)),
+            ),
             IconButton(
               visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.keyboard_arrow_up_rounded),
@@ -757,11 +929,11 @@ class _BrowserPageState extends State<BrowserPage> {
             children: [
               IconButton(
                 icon: const Icon(Icons.arrow_back_rounded),
-                onPressed: (!t.isHome && t.canBack) ? () => t.controller.goBack() : null,
+                onPressed: (!t.isHome && t.canBack) ? () => t.goBack() : null,
               ),
               IconButton(
                 icon: const Icon(Icons.arrow_forward_rounded),
-                onPressed: (!t.isHome && t.canForward) ? () => t.controller.goForward() : null,
+                onPressed: (!t.isHome && t.canForward) ? () => t.goForward() : null,
               ),
               IconButton(
                 icon: const Icon(Icons.home_rounded),
@@ -895,6 +1067,8 @@ class _BrowserPageState extends State<BrowserPage> {
     final t = tab;
     final marked = !t.isHome && Store.isBookmarked(t.url);
     final inPage = !t.isHome;
+    final translated = inPage && _isTranslated(t.url);
+    final exts = ChromeExtStore.all.where((e) => e.enabled && e.popup != null).toList();
 
     showModalBottomSheet(
       context: context,
@@ -928,31 +1102,81 @@ class _BrowserPageState extends State<BrowserPage> {
             Store.setAdBlock(!Store.adBlock);
             if (inPage) t.reloadPage();
           }, active: Store.adBlock),
-          _Act(Icons.translate_rounded, 'Terjemahkan', _translate, enabled: inPage),
+          _Act(Icons.translate_rounded, translated ? 'Tampilkan asli' : 'Terjemahkan', _translate,
+              enabled: inPage, active: translated),
           _Act(Icons.launch_rounded, 'Buka di app lain', () => _openExternal(t.url), enabled: inPage),
           _Act(Icons.fullscreen_rounded, 'Layar penuh', _toggleFullscreen),
           _Act(Icons.download_rounded, 'Unduhan', _openDownloads),
           _Act(Icons.extension_rounded, 'Ekstensi', _openExtensions),
-          _Act(Icons.bug_report_outlined, 'DevTools', () => _openDevTools(), enabled: inPage),
+          _Act(Icons.bug_report_outlined, 'DevTools', _toggleDev, enabled: inPage, active: _devOpen),
           _Act(Icons.settings_outlined, 'Pengaturan', _openSettings),
         ];
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: GridView.count(
-              crossAxisCount: 4,
-              shrinkWrap: true,
-              childAspectRatio: .8,
-              mainAxisSpacing: 8,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                for (final a in items)
-                  _MenuTile(
-                    a,
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      a.onTap();
-                    },
+                if (exts.isNotEmpty) ...[
+                  SizedBox(
+                    height: 70,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      children: [
+                        for (final e in exts)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              _showFloating(e, e.popup!);
+                            },
+                            child: Container(
+                              width: 68,
+                              padding: const EdgeInsets.all(6),
+                              child: Column(
+                                children: [
+                                  e.icon != null
+                                      ? ClipRRect(
+                                          borderRadius: BorderRadius.circular(6),
+                                          child: Image.memory(e.icon!,
+                                              width: 30,
+                                              height: 30,
+                                              errorBuilder: (_, __, ___) =>
+                                                  const Icon(Icons.extension_rounded, size: 30)),
+                                        )
+                                      : const Icon(Icons.extension_rounded, size: 30),
+                                  const SizedBox(height: 4),
+                                  Text(e.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 10.5)),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
+                  const Divider(height: 8),
+                ],
+                Flexible(
+                  child: GridView.count(
+                    crossAxisCount: 4,
+                    shrinkWrap: true,
+                    childAspectRatio: .8,
+                    mainAxisSpacing: 8,
+                    children: [
+                      for (final a in items)
+                        _MenuTile(
+                          a,
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            a.onTap();
+                          },
+                        ),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),
@@ -962,9 +1186,13 @@ class _BrowserPageState extends State<BrowserPage> {
   }
 
   Future<void> _clearData() async {
-    await tab.controller.clearCache();
-    await tab.controller.clearLocalStorage();
-    await WebViewCookieManager().clearCookies();
+    try {
+      await InAppWebViewController.clearAllCache();
+    } catch (_) {}
+    try {
+      await CookieManager.instance().deleteAllCookies();
+    } catch (_) {}
+    await tab.evalString('try{localStorage.clear();sessionStorage.clear();}catch(e){}');
   }
 
   Future<void> _openSettings() async {
@@ -1115,8 +1343,7 @@ class _MenuTile extends StatelessWidget {
                 color: a.active ? cs.primaryContainer : cs.surfaceContainerHigh,
                 borderRadius: BorderRadius.circular(18),
               ),
-              child: Icon(a.icon,
-                  color: a.active ? cs.onPrimaryContainer : cs.onSurface),
+              child: Icon(a.icon, color: a.active ? cs.onPrimaryContainer : cs.onSurface),
             ),
             const SizedBox(height: 6),
             Text(a.label,
@@ -1172,7 +1399,12 @@ class _TabCard extends StatelessWidget {
                     else if (tab.isHome)
                       Icon(Icons.home_rounded, size: 16, color: fg)
                     else
-                      Favicon(url: tab.url, iconUrl: tab.favicon, size: 18),
+                      Favicon(
+                        url: tab.url,
+                        iconUrl: tab.favicon,
+                        iconBytes: tab.iconBytes,
+                        size: 18,
+                      ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(

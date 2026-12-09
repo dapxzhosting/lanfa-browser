@@ -414,13 +414,19 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                         TextButton.icon(
                           icon: const Icon(Icons.open_in_new_rounded, size: 18),
                           label: const Text('Buka'),
-                          onPressed: () => widget.onExtPage(e, e.popup!),
+                          onPressed: () {
+                            widget.onExtPage(e, e.popup!);
+                            Navigator.pop(context, _changed);
+                          },
                         ),
                       if (e.options != null)
                         TextButton.icon(
                           icon: const Icon(Icons.settings_outlined, size: 18),
                           label: const Text('Opsi'),
-                          onPressed: () => widget.onExtPage(e, e.options!),
+                          onPressed: () {
+                            widget.onExtPage(e, e.options!);
+                            Navigator.pop(context, _changed);
+                          },
                         ),
                       TextButton.icon(
                         icon: const Icon(Icons.info_outline, size: 18),

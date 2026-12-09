@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'store.dart';
 
@@ -5,8 +6,9 @@ import 'store.dart';
 class Favicon extends StatelessWidget {
   final String url;
   final String? iconUrl;
+  final Uint8List? iconBytes;
   final double size;
-  const Favicon({super.key, required this.url, this.iconUrl, this.size = 28});
+  const Favicon({super.key, required this.url, this.iconUrl, this.iconBytes, this.size = 28});
 
   Widget _net(List<String> urls, int i, Widget fallback) {
     if (i >= urls.length) return fallback;
@@ -48,9 +50,18 @@ class Favicon extends StatelessWidget {
       'https://icons.duckduckgo.com/ip3/$host.ico',
       'https://$host/favicon.ico',
     ];
+    final chain = _net(urls, 0, fallback);
     return ClipRRect(
       borderRadius: BorderRadius.circular(size * .3),
-      child: _net(urls, 0, fallback),
+      child: (iconBytes != null && iconBytes!.isNotEmpty)
+          ? Image.memory(
+              iconBytes!,
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => chain,
+            )
+          : chain,
     );
   }
 }

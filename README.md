@@ -58,3 +58,13 @@ Menu → **DevTools**:
 - **Performa**: progress bar terpisah, rebuild UI dibatasi, hanya tab aktif yang dirender, data bookmark/riwayat di-cache.
 - **Unduhan**: memakai DownloadManager Android (notifikasi, folder Download, halaman Unduhan). Patch native: `bash tool/apply_native.sh` (otomatis lewat setup.sh dan workflow).
 - **Dialog konfirmasi** untuk semua aksi destruktif/berisiko (hapus riwayat/bookmark/cache, tutup semua tab, hapus ekstensi, unduh, buka aplikasi lain, pasang ekstensi).
+
+## v1.5.0 — mesin tab baru (flutter_inappwebview)
+Tetap memakai Android WebView bawaan, tetapi lewat `flutter_inappwebview` agar fitur ala Chrome bisa jalan:
+- **Popup / window.open** menjadi tab baru dengan hubungan opener yang benar → login Google/Firebase (`signInWithPopup`) bisa selesai
+- Unduhan dideteksi dari header server (Content-Disposition / tipe file), bukan hanya dari ekstensi URL
+- Pratinjau tab dari tangkapan layar native, favicon native
+- Maks. 6 WebView hidup sekaligus; tab lama dibuang dan dimuat ulang saat dipilih
+- **Popup ekstensi Chrome** tampil sebagai **jendela mengambang** (geser, ubah ukuran, tutup)
+- **DevTools menempel di bawah halaman** dengan tampilan mirip Chrome: Elemen (pohon DOM, Styles/Computed/Layout, edit), Konsol, Sumber, Jaringan (header, preview, timing), Aplikasi (storage & cookie)
+- **Terjemahan** memakai translate.goog dengan banner "Tampilkan asli" yang bisa ditutup

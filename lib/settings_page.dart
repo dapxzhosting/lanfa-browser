@@ -239,7 +239,7 @@ class _SettingsPageState extends State<SettingsPage> {
             _section('Tentang', [
               const ListTile(
                 leading: Icon(Icons.info_outline),
-                title: Text('Lanfa Browser 1.4.0'),
+                title: Text('Lanfa Browser 1.5.0'),
                 subtitle: Text('Flutter • Engine: Android WebView'),
               ),
             ]),

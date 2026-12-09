@@ -9,8 +9,7 @@ import 'extensions.dart';
 const _chromeShim = r"""window.__lanfaChrome=window.__lanfaChrome||function(id,manifest,msgs,base){
 var P='__lx_'+id+'_';
 function cbw(p,cb){if(cb){p.then(function(r){cb(r);});return undefined;}return p;}
-function host(op,data){return new Promise(function(res){var h=window.LanfaHost;if(!h){res(undefined);return;}var rid=String(Math.random());window.__lanfaPend=window.__lanfaPend||{};window.__lanfaPend[rid]=res;data=data||{};data.id=rid;data.op=op;h.postMessage(JSON.stringify(data));});}
-window.__lanfaResolve=window.__lanfaResolve||function(rid,s){var p=window.__lanfaPend&&window.__lanfaPend[rid];if(p){delete window.__lanfaPend[rid];try{p(JSON.parse(s));}catch(e){p(s);}}};
+function host(op,data){try{var f=window.flutter_inappwebview;if(f&&f.callHandler){data=data||{};data.op=op;return f.callHandler('LanfaHost',data);}}catch(e){}return Promise.resolve(undefined);}
 function ls(){try{return window.localStorage;}catch(e){return null;}}
 function mkArea(name){
  function read(){var s=ls();if(!s)return {};try{return JSON.parse(s.getItem(P+name)||'{}');}catch(e){return {};}}
@@ -499,7 +498,7 @@ class ChromeExtServer {
             '<script>$_chromeShim'
             'window.__lanfaTab=${jsonEncode({'url': tabUrl, 'title': tabTitle})};'
             'window.chrome=window.browser=window.__lanfaChrome(${jsonEncode(id)},${jsonEncode(ext.manifest)},${jsonEncode(ext.msgs)},${jsonEncode(baseFor(id))});'
-            'window.close=function(){if(window.LanfaHost)LanfaHost.postMessage(JSON.stringify({op:"close"}));};'
+            'window.close=function(){try{window.flutter_inappwebview.callHandler("LanfaHost",{op:"close"});}catch(e){}};'
             '</script>';
         final m = RegExp(r'<head[^>]*>', caseSensitive: false).firstMatch(html);
         html = m != null ? html.replaceRange(m.end, m.end, inject) : inject + html;
