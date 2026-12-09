@@ -18,3 +18,8 @@ add_perm android.permission.INTERNET ""
 add_perm android.permission.REQUEST_INSTALL_PACKAGES ""
 add_perm android.permission.WRITE_EXTERNAL_STORAGE ' android:maxSdkVersion="28"'
 echo "Patch native diterapkan ($PKG)"
+
+# compileSdk eksplisit (hindari peringatan compileSdk 2147483647 dari plugin)
+for G in android/app/build.gradle android/app/build.gradle.kts; do
+  [ -f "$G" ] && sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/; s/compileSdkVersion flutter.compileSdkVersion/compileSdkVersion 36/' "$G"
+done
