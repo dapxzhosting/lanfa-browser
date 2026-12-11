@@ -87,3 +87,13 @@ Semua logika baru ada di `lib/daily.dart` dan `lib/daily_prefs.dart`; file lama 
 - **Suara & QR**: ikon mik dan pemindai QR di address bar (beranda / saat mengetik) dan di Menu. Tautan dari QR selalu dikonfirmasi dulu sebelum dibuka.
 - **Bilah tab**: di layar lebar (≥ 600 dp) atau landscape muncul bilah tab horizontal di bawah address bar (tekan lama = atur grup).
 - Baru: izin `RECORD_AUDIO` dan `CAMERA` (ditambahkan otomatis oleh `tool/apply_native.sh`), paket `speech_to_text` dan `mobile_scanner`. Jalankan ulang `bash setup.sh` (atau `bash tool/apply_native.sh` + `flutter pub get`).
+
+## Privasi & keamanan (v1.10.0)
+Logika di `lib/security_store.dart`, tampilan di `lib/security_ui.dart`.
+- **Kata sandi**: login yang terdeteksi ditawarkan untuk disimpan (hanya di halaman https, tidak di tab privat). Disimpan terenkripsi (Android Keystore lewat `flutter_secure_storage`); mengisi/melihat butuh sidik jari/wajah/PIN. Isi otomatis selalu lewat ketukan tombol "Isi" (tidak diam-diam) dan hanya jika host halaman sama persis. Kelola di Pengaturan → Kata sandi tersimpan.
+- **Izin per situs**: kamera, mikrofon, lokasi (Tanya / Izinkan / Blokir) lewat ikon gembok → Info situs. Dialog muncul saat situs meminta; izin Android diminta otomatis.
+- **HTTPS saja** (Pengaturan → Keamanan): http di-upgrade ke https; kalau gagal muncul peringatan dengan opsi lanjut. Sertifikat tidak valid juga memunculkan halaman peringatan.
+- **Situs berbahaya**: daftar malware URLhaus (abuse.ch) diunduh otomatis tiap 3 hari, dicocokkan per host persis (domain populer tidak pernah ditandai). Juga mendeteksi URL penyamar `https://google.com@situs-lain.com`.
+- **Pelacak**: ikon perisai + jumlah domain pelacak/iklan di address bar; daftar di Info situs; total kumulatif di Pengaturan.
+- **Per situs**: web gelap, mode desktop, ukuran teks; plus "Hapus cookie & data situs".
+- Baru: paket `flutter_secure_storage`, `permission_handler`; izin lokasi (`apply_native.sh`). Jalankan ulang `bash setup.sh`.

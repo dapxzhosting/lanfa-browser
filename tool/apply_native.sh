@@ -25,6 +25,9 @@ add_perm android.permission.FOREGROUND_SERVICE_DATA_SYNC ""
 add_perm android.permission.POST_NOTIFICATIONS ""
 add_perm android.permission.RECORD_AUDIO ""
 add_perm android.permission.CAMERA ""
+add_perm android.permission.MODIFY_AUDIO_SETTINGS ""
+add_perm android.permission.ACCESS_COARSE_LOCATION ""
+add_perm android.permission.ACCESS_FINE_LOCATION ""
 
 # Kamera tidak wajib (app tetap bisa dipasang di perangkat tanpa kamera)
 grep -q 'android.hardware.camera' "$M" || \

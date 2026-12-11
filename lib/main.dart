@@ -3,6 +3,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'adblock.dart';
 import 'browser_page.dart';
 import 'chrome_ext.dart';
+import 'security_store.dart';
 import 'store.dart';
 import 'theme.dart';
 
@@ -11,6 +12,7 @@ Future<void> main() async {
   await Store.init();
   await ChromeExtStore.init();
   await AdBlock.init();
+  await SecGuard.init();
   try {
     // User-Agent bersih bergaya Chrome (tanpa "wv") agar login Google dll. tidak menolak.
     final ua = await InAppWebViewController.getDefaultUserAgent();

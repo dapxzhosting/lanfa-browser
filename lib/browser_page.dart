@@ -10,6 +10,9 @@ import 'browser_tab.dart';
 import 'chrome_ext.dart';
 import 'daily.dart';
 import 'daily_prefs.dart';
+import 'security_store.dart';
+import 'security_ui.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'devtools.dart';
 import 'downloader.dart';
 import 'downloads.dart';
@@ -184,6 +187,9 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       onInspected: _onInspected,
       onPopup: _onPopup,
       onCloseRequest: _onCloseRequest,
+      onPassword: _onPassword,
+      onPermission: _onPermission,
+      onGeo: _onGeo,
       incognito: incognito,
       windowId: windowId,
       initialUrl: url,
@@ -345,6 +351,230 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
   }
 
   // ---------- Browsing harian: tab ditutup, grup, gestur, suara/QR ----------
+  // ---------- Privasi & keamanan ----------
+  PwPending? _pend;
+  PwSaveOffer? _saveOffer;
+  PwFillOffer? _fillOffer;
+
+  void _siteInfo() {
+    if (tab.isHome) return;
+    showSiteInfo(context, tab, onChanged: () {
+      if (mounted) setState(() {});
+    });
+  }
+
+  void _openPasswords() {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => const PasswordsPage()));
+  }
+
+  Widget _trackerChip(BrowserTab t, Color fg) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: _siteInfo,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.shield_outlined, size: 17, color: Store.adBlock ? Colors.green : fg.withValues(alpha: .7)),
+            const SizedBox(width: 2),
+            Text('${t.trackers}', style: TextStyle(fontSize: 12, color: fg, fontWeight: FontWeight.w700)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _onPassword(BrowserTab t, Map<String, dynamic> m) {
+    if (!mounted) return;
+    final type = m['t'];
+    if (type == 'seen') {
+      _offerFill(t);
+      return;
+    }
+    if (type != 'save' || t.incognito || !SecPrefs.offerSave) return;
+    // Host diambil dari URL tab (bukan dari kiriman halaman) supaya tidak bisa dipalsukan.
+    final host = hostOf(t.url);
+    if (host.isEmpty || !t.url.startsWith('https://')) return;
+    final user = (m['u'] ?? '').toString();
+    final pass = (m['p'] ?? '').toString();
+    if (pass.isEmpty || pass.length > 256 || user.length > 256) return;
+    _pend = PwPending(t, host, user, pass);
+    Future.delayed(const Duration(milliseconds: 2500), () => _checkPending(t));
+  }
+
+  Future<void> _checkPending(BrowserTab t) async {
+    final p = _pend;
+    if (p == null || !identical(p.tab, t) || !mounted) return;
+    if (DateTime.now().difference(p.at).inSeconds > 25) {
+      _pend = null;
+      return;
+    }
+    // Form login masih tampil = kemungkinan gagal / belum selesai: tunggu halaman berikutnya.
+    if (await t.hasPasswordField()) return;
+    if (!identical(_pend, p) || !mounted) return;
+    _pend = null;
+    if (hostOf(t.url).isEmpty || await PasswordStore.isNever(p.host)) return;
+    final r = await PasswordStore.compare(p.host, p.user, p.pass);
+    if (r == PwCompare.same || !mounted) return;
+    setState(() => _saveOffer = PwSaveOffer(p, update: r == PwCompare.update));
+  }
+
+  Future<void> _offerFill(BrowserTab t) async {
+    final host = hostOf(t.url);
+    if (host.isEmpty || !t.url.startsWith('https://')) return;
+    final creds = await PasswordStore.forHost(host);
+    if (creds.isEmpty || !mounted) return;
+    if (!await t.hasPasswordField()) return;
+    if (!mounted) return;
+    setState(() => _fillOffer = PwFillOffer(t, host, creds));
+  }
+
+  Future<void> _doFill(PwFillOffer o, Cred c) async {
+    if (!await PasswordStore.unlock('Isi kata sandi untuk ${o.host}')) return;
+    if (hostOf(o.tab.url) != o.host) return;
+    final r = await o.tab.fillCredentials(o.host, c.user, c.pass);
+    if (!mounted) return;
+    setState(() => _fillOffer = null);
+    if (r != 'ok') _snack('Form login tidak ditemukan di halaman ini');
+  }
+
+  List<Widget> _secBanners(ColorScheme cs, BrowserTab t) {
+    final out = <Widget>[];
+    final so = _saveOffer;
+    if (so != null && identical(so.p.tab, t)) {
+      final who = so.p.user.isEmpty ? so.p.host : '${so.p.user} di ${so.p.host}';
+      out.add(SecBanner(
+        icon: Icons.key_rounded,
+        text: so.update ? 'Perbarui kata sandi untuk $who?' : 'Simpan kata sandi untuk $who?',
+        actions: [
+          TextButton(onPressed: () => setState(() => _saveOffer = null), child: const Text('Nanti')),
+          TextButton(
+            onPressed: () {
+              PasswordStore.addNever(so.p.host);
+              setState(() => _saveOffer = null);
+            },
+            child: const Text('Jangan'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final ok = await PasswordStore.save(so.p.host, so.p.user, so.p.pass);
+              if (!mounted) return;
+              setState(() => _saveOffer = null);
+              _snack(ok ? 'Kata sandi disimpan' : 'Penyimpanan aman tidak tersedia');
+            },
+            child: Text(so.update ? 'Perbarui' : 'Simpan'),
+          ),
+        ],
+      ));
+    }
+    final fo = _fillOffer;
+    if (fo != null && identical(fo.tab, t) && hostOf(t.url) == fo.host) {
+      out.add(SecBanner(
+        icon: Icons.password_rounded,
+        text: fo.creds.length == 1
+            ? 'Isi otomatis ${fo.creds.first.user.isEmpty ? 'akun tersimpan' : fo.creds.first.user}?'
+            : 'Ada ${fo.creds.length} akun tersimpan untuk ${fo.host}',
+        actions: [
+          TextButton(onPressed: () => setState(() => _fillOffer = null), child: const Text('Tutup')),
+          if (fo.creds.length == 1)
+            FilledButton(onPressed: () => _doFill(fo, fo.creds.first), child: const Text('Isi'))
+          else
+            PopupMenuButton<Cred>(
+              onSelected: (c) => _doFill(fo, c),
+              itemBuilder: (_) => [
+                for (final c in fo.creds)
+                  PopupMenuItem(value: c, child: Text(c.user.isEmpty ? '(tanpa nama)' : c.user)),
+              ],
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Text('Pilih akun', style: TextStyle(fontWeight: FontWeight.w700)),
+              ),
+            ),
+        ],
+      ));
+    }
+    return out;
+  }
+
+  Future<List<PermissionResourceType>> _onPermission(
+      BrowserTab t, String origin, List<PermissionResourceType> res) async {
+    final out = <PermissionResourceType>[];
+    if (res.contains(PermissionResourceType.PROTECTED_MEDIA_ID)) {
+      out.add(PermissionResourceType.PROTECTED_MEDIA_ID);
+    }
+    final both = res.contains(PermissionResourceType.CAMERA_AND_MICROPHONE);
+    final wantCam = both || res.contains(PermissionResourceType.CAMERA);
+    final wantMic = both || res.contains(PermissionResourceType.MICROPHONE);
+    if (!wantCam && !wantMic) return out;
+    // Hanya tab yang sedang dilihat yang boleh bertanya.
+    if (!mounted || !identical(t, tab)) return out;
+    final host = hostOf(origin);
+    final cfg = SitePrefs.get(host);
+    final ask = <String>[];
+    var cam = false, mic = false;
+    if (wantCam) {
+      if (cfg.cam == 1) {
+        cam = true;
+      } else if (cfg.cam == 0) {
+        ask.add('cam');
+      }
+    }
+    if (wantMic) {
+      if (cfg.mic == 1) {
+        mic = true;
+      } else if (cfg.mic == 0) {
+        ask.add('mic');
+      }
+    }
+    if (ask.isNotEmpty) {
+      final r = await askPermission(context, host, ask, canRemember: !t.incognito);
+      final allow = r?.allow ?? false;
+      if (ask.contains('cam')) cam = allow;
+      if (ask.contains('mic')) mic = allow;
+      if (r != null && r.remember && !t.incognito) {
+        final c = SitePrefs.get(host);
+        if (ask.contains('cam')) c.cam = allow ? 1 : 2;
+        if (ask.contains('mic')) c.mic = allow ? 1 : 2;
+        SitePrefs.save(host, c);
+      }
+    }
+    if (cam && !(await Permission.camera.request()).isGranted) {
+      cam = false;
+      _snack('Izin kamera untuk Lanfa ditolak di pengaturan Android');
+    }
+    if (mic && !(await Permission.microphone.request()).isGranted) {
+      mic = false;
+      _snack('Izin mikrofon untuk Lanfa ditolak di pengaturan Android');
+    }
+    if (cam) out.add(PermissionResourceType.CAMERA);
+    if (mic) out.add(PermissionResourceType.MICROPHONE);
+    return out;
+  }
+
+  Future<bool> _onGeo(BrowserTab t, String origin) async {
+    if (!mounted || !identical(t, tab)) return false;
+    final host = hostOf(origin);
+    final cfg = SitePrefs.get(host);
+    var allow = false;
+    if (cfg.loc == 1) {
+      allow = true;
+    } else if (cfg.loc == 0) {
+      final r = await askPermission(context, host, ['loc'], canRemember: !t.incognito);
+      allow = r?.allow ?? false;
+      if (r != null && r.remember && !t.incognito) {
+        final c = SitePrefs.get(host);
+        c.loc = allow ? 1 : 2;
+        SitePrefs.save(host, c);
+      }
+    }
+    if (allow && !(await Permission.locationWhenInUse.request()).isGranted) {
+      _snack('Izin lokasi untuk Lanfa ditolak di pengaturan Android');
+      return false;
+    }
+    return allow;
+  }
+
   void _undoSnack(String title) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -545,6 +775,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
 
   void _onLoaded(BrowserTab t) {
     if (!mounted) return;
+    _checkPending(t);
     Future.delayed(const Duration(milliseconds: 800), () {
       if (mounted && identical(t, tab)) t.capture();
     });
@@ -824,6 +1055,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                 if (_finding && !_fullscreen) _findBar(cs, t),
                 if (!_fullscreen && storeId != null) _storeBanner(cs, storeId),
                 if (!_fullscreen && translated) _translateBanner(cs, t),
+                if (!_fullscreen) ..._secBanners(cs, t),
                 Expanded(
                   child: LayoutBuilder(
                     builder: (ctx, cons) => Stack(
@@ -909,6 +1141,14 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
           Positioned.fill(
             child: ErrorView(message: t.errorText, onRetry: t.reloadPage),
           ),
+        if (t.warn != null)
+          Positioned.fill(
+            child: WarnView(
+              warn: t.warn!,
+              onLeave: t.leaveWarn,
+              onProceed: t.proceedWarn,
+            ),
+          ),
       ],
     );
   }
@@ -991,12 +1231,19 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
         child: Row(
           children: [
             const SizedBox(width: 14),
-            Icon(
-              t.isHome
-                  ? (inc ? Icons.visibility_off_outlined : Icons.search_rounded)
-                  : (secure ? Icons.lock_outline_rounded : Icons.warning_amber_rounded),
-              size: 18,
-              color: (!t.isHome && !secure) ? Colors.orange : fg.withValues(alpha: .7),
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: t.isHome ? null : _siteInfo,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: Icon(
+                  t.isHome
+                      ? (inc ? Icons.visibility_off_outlined : Icons.search_rounded)
+                      : (secure ? Icons.lock_outline_rounded : Icons.warning_amber_rounded),
+                  size: 18,
+                  color: (!t.isHome && !secure) ? Colors.orange : fg.withValues(alpha: .7),
+                ),
+              ),
             ),
             const SizedBox(width: 8),
             Expanded(
@@ -1022,6 +1269,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                 onPressed: () => _addr.clear(),
               )
             else if (!t.isHome && !typing) ...[
+              if (t.trackers > 0) _trackerChip(t, fg),
               IconButton(
                 visualDensity: VisualDensity.compact,
                 icon: Icon(
@@ -1380,6 +1628,8 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
               enabled: !ClosedTabs.isEmpty),
           _Act(Icons.mic_none_rounded, 'Cari suara', _voice),
           _Act(Icons.qr_code_scanner_rounded, 'Pindai QR', _qr),
+          _Act(Icons.info_outline_rounded, 'Info situs', _siteInfo, enabled: !tab.isHome),
+          _Act(Icons.key_outlined, 'Kata sandi', _openPasswords),
           _Act(marked ? Icons.star_rounded : Icons.star_border_rounded,
               marked ? 'Hapus bookmark' : 'Bookmark', () async {
             final added = await Store.toggleBookmark(t.title, t.url);

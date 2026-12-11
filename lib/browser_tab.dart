@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -9,6 +10,7 @@ import 'chrome_ext.dart';
 import 'daily_prefs.dart';
 import 'extensions.dart' hide UserScript;
 import 'lx_js.dart';
+import 'security_store.dart';
 import 'store.dart';
 
 const String kDesktopUA =
@@ -68,6 +70,10 @@ class BrowserTab {
   final VoidCallback? onInspected;
   final BrowserTab? Function(int windowId, String? url)? onPopup;
   final void Function(BrowserTab tab)? onCloseRequest;
+  final void Function(BrowserTab tab, Map<String, dynamic> m)? onPassword;
+  final Future<List<PermissionResourceType>> Function(
+      BrowserTab tab, String origin, List<PermissionResourceType> res)? onPermission;
+  final Future<bool> Function(BrowserTab tab, String origin)? onGeo;
 
   InAppWebViewController? ctrl;
   PullToRefreshController? _ptr; // tarik ke bawah untuk muat ulang
@@ -99,6 +105,17 @@ class BrowserTab {
   Uint8List? thumb;
   bool translateDismissed = false;
 
+  // Privasi & keamanan
+  SecWarn? warn; // halaman peringatan (situs berbahaya / sertifikat / HTTP)
+  int trackers = 0; // domain pelacak/iklan terdeteksi di halaman ini
+  List<String> trackerHosts = [];
+  int _trkCounted = 0;
+  String? _httpsUpgradedTo;
+  String? _httpsOrigUrl;
+  bool _siteUA = false;
+  bool _preSiteDesktop = false;
+  int _siteZoom = -1;
+
   // Progress dipisah supaya halaman tidak di-rebuild setiap persen.
   final ValueNotifier<int> progressN = ValueNotifier(0);
   final ValueNotifier<String> findInfo = ValueNotifier('');
@@ -123,6 +140,9 @@ class BrowserTab {
     this.onInspected,
     this.onPopup,
     this.onCloseRequest,
+    this.onPassword,
+    this.onPermission,
+    this.onGeo,
     this.incognito = false,
     this.windowId,
     String? initialUrl,
@@ -178,7 +198,7 @@ class BrowserTab {
         useOnDownloadStart: true,
         userAgent: currentUA,
         isInspectable: Store.usbDebug,
-        textZoom: Store.textSize,
+        textZoom: _zoom(),
         supportZoom: true,
         builtInZoomControls: true,
         displayZoomControls: false,
@@ -229,6 +249,8 @@ class BrowserTab {
       initialSettings: _settings(),
       initialUserScripts: UnmodifiableListView<UserScript>([
         UserScript(source: hookJs, injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START),
+        UserScript(source: kStatJs, injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START),
+        UserScript(source: kPwJs, injectionTime: UserScriptInjectionTime.AT_DOCUMENT_END),
       ]),
       onWebViewCreated: (c) {
         ctrl = c;
@@ -244,9 +266,30 @@ class BrowserTab {
             return null;
           },
         );
+        c.addJavaScriptHandler(
+          handlerName: 'LanfaPw',
+          callback: (args) {
+            if (args.isNotEmpty && args[0] is Map) {
+              onPassword?.call(this, Map<String, dynamic>.from(args[0] as Map));
+            }
+            return null;
+          },
+        );
       },
       onLoadStart: (c, u) {
         url = u?.toString() ?? url;
+        warn = null;
+        trackers = 0;
+        trackerHosts = [];
+        _trkCounted = 0;
+        final w = SecGuard.check(url);
+        if (w != null) {
+          c.stopLoading();
+          warn = w;
+          loading = false;
+          onChanged();
+          return;
+        }
         loading = true;
         isHome = false;
         hasError = false;
@@ -274,6 +317,7 @@ class BrowserTab {
         loadTick.value++;
         onChanged();
         onLoaded?.call(this);
+        _afterLoad();
       },
       onProgressChanged: (c, p) {
         progress = p;
@@ -298,6 +342,23 @@ class BrowserTab {
       },
       onReceivedError: (c, req, err) {
         _ptr?.endRefreshing();
+        if (req.isForMainFrame == true &&
+            _httpsUpgradedTo != null &&
+            _httpsOrigUrl != null &&
+            hostOf(req.url.toString()) == hostOf(_httpsUpgradedTo!) &&
+            !err.description.contains('ERR_ABORTED')) {
+          warn = SecWarn(
+            'http',
+            _httpsOrigUrl!,
+            'Situs ini tidak mendukung HTTPS',
+            'Mode HTTPS saja aktif, tapi ${hostOf(_httpsOrigUrl!)} tidak bisa dibuka lewat koneksi aman. '
+                'Kalau kamu lanjut, data yang dikirim (termasuk kata sandi) bisa dibaca orang lain di jaringan.',
+          );
+          _httpsUpgradedTo = null;
+          loading = false;
+          onChanged();
+          return;
+        }
         if (req.isForMainFrame == true && !err.description.contains('ERR_ABORTED')) {
           hasError = true;
           errorText = err.description;
@@ -319,6 +380,7 @@ class BrowserTab {
           }
           return NavigationActionPolicy.CANCEL;
         }
+        if (a.isForMainFrame && guardNavigation(uri.toString())) return NavigationActionPolicy.CANCEL;
         if (Store.adBlock && AdBlock.isBlockedHost(uri.host)) return NavigationActionPolicy.CANCEL;
         return NavigationActionPolicy.ALLOW;
       },
@@ -337,6 +399,36 @@ class BrowserTab {
         return child != null;
       },
       onCloseWindow: (c) => onCloseRequest?.call(this),
+      // Sertifikat tidak valid: tampilkan peringatan (hanya untuk halaman utama).
+      onReceivedServerTrustAuthRequest: (c, ch) async {
+        final host = ch.protectionSpace.host;
+        if (SecGuard.sslAllowed.contains(host)) {
+          return ServerTrustAuthResponse(action: ServerTrustAuthResponseAction.PROCEED);
+        }
+        if (Uri.tryParse(url)?.host == host) {
+          warn = SecWarn(
+            'cert',
+            url.isEmpty ? 'https://$host' : url,
+            'Koneksi tidak aman',
+            ch.protectionSpace.sslError?.message ?? 'Sertifikat keamanan $host tidak valid atau kedaluwarsa.',
+          );
+          loading = false;
+          onChanged();
+        }
+        return ServerTrustAuthResponse(action: ServerTrustAuthResponseAction.CANCEL);
+      },
+      onPermissionRequest: (c, r) async {
+        final res = await (onPermission?.call(this, r.origin.toString(), r.resources) ??
+            Future.value(<PermissionResourceType>[]));
+        return PermissionResponse(
+          resources: res,
+          action: res.isEmpty ? PermissionResponseAction.DENY : PermissionResponseAction.GRANT,
+        );
+      },
+      onGeolocationPermissionsShowPrompt: (c, origin) async {
+        final ok = await (onGeo?.call(this, origin) ?? Future.value(false));
+        return GeolocationPermissionShowPromptResponse(origin: origin, allow: ok, retain: false);
+      },
       onLongPressHitTestResult: (c, r) {
         final e = r.extra ?? '';
         if (e.isEmpty) return;
@@ -355,10 +447,180 @@ class BrowserTab {
     );
   }
 
+  // ---------- Privasi & keamanan ----------
+  int _zoom() => SitePrefs.text(hostOf(url)) ?? Store.textSize;
+
+  /// Dipanggil sebelum navigasi halaman utama. true = navigasi dibatalkan
+  /// (peringatan ditampilkan, atau sudah dialihkan ke versi https).
+  bool guardNavigation(String target) {
+    final w = SecGuard.check(target);
+    if (w != null) {
+      warn = w;
+      loading = false;
+      onChanged();
+      return true;
+    }
+    final up = SecGuard.upgrade(target);
+    if (up != null) {
+      _httpsOrigUrl = target;
+      _httpsUpgradedTo = up;
+      warn = null;
+      ctrl?.loadUrl(urlRequest: URLRequest(url: WebUri(up)));
+      return true;
+    }
+    return false;
+  }
+
+  /// Keluar dari halaman peringatan.
+  void leaveWarn() {
+    warn = null;
+    if (started && ctrl != null && canBack) {
+      goBack();
+    } else {
+      goHome();
+    }
+    onChanged();
+  }
+
+  /// Lanjutkan walau ada peringatan (pilihan pengguna, berlaku sampai app ditutup).
+  void proceedWarn() {
+    final w = warn;
+    if (w == null) return;
+    final host = (Uri.tryParse(w.url)?.host ?? '').toLowerCase();
+    if (w.kind == 'cert') {
+      SecGuard.sslAllowed.add(host);
+    } else if (w.kind == 'http') {
+      SecGuard.httpAllowed.add(host);
+    } else {
+      SecGuard.allowed.add(host);
+    }
+    warn = null;
+    if (w.kind == 'cert' && started && ctrl != null) {
+      reloadPage();
+    } else {
+      open(w.url);
+    }
+    onChanged();
+  }
+
+  Future<void> _afterLoad() async {
+    _httpsUpgradedTo = null;
+    unawaited(_applySite());
+    unawaited(collectTrackers());
+    Future.delayed(const Duration(milliseconds: 2500), collectTrackers);
+  }
+
+  /// Terapkan pengaturan per situs (mode desktop, ukuran teks) untuk halaman ini.
+  Future<void> _applySite() async {
+    if (isHome || ctrl == null) return;
+    final p = SitePrefs.get(hostOf(url));
+    if (p.desktop != null) {
+      final want = p.desktop == 1;
+      if (desktop != want) {
+        if (!_siteUA) {
+          _preSiteDesktop = desktop;
+          _siteUA = true;
+        }
+        await setDesktop(want);
+        return;
+      }
+    } else if (_siteUA) {
+      _siteUA = false;
+      if (desktop != _preSiteDesktop) {
+        await setDesktop(_preSiteDesktop);
+        return;
+      }
+    }
+    if (_siteZoom < 0) _siteZoom = Store.textSize;
+    final z = p.text ?? Store.textSize;
+    if (z != _siteZoom) {
+      _siteZoom = z;
+      await ctrl?.setSettings(settings: _settings());
+    }
+  }
+
+  /// Dipanggil setelah pengaturan situs diubah dari sheet "Info situs".
+  Future<void> applySitePrefs() async {
+    await _applySite();
+    final on = SitePrefs.dark(hostOf(url)) ?? Store.webDark;
+    await runScript(on
+        ? _darkJs
+        : 'var s=document.getElementById("lanfa-dark");if(s)s.remove();');
+  }
+
+  Future<void> collectTrackers() async {
+    if (isHome || ctrl == null) return;
+    final raw = await evalString(
+        'JSON.stringify(window.__lanfaStat?Object.keys(window.__lanfaStat.h):[])');
+    try {
+      final list = (jsonDecode(raw) as List).cast<String>();
+      final bad = list.where(AdBlock.isBlockedHost).toList()..sort();
+      trackerHosts = bad;
+      if (bad.length != trackers) {
+        trackers = bad.length;
+        onChanged();
+      }
+      if (Store.adBlock && bad.length > _trkCounted) {
+        SecPrefs.addTrackers(bad.length - _trkCounted);
+        _trkCounted = bad.length;
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> hasPasswordField() async => (await evalString(kHasPwJs)) == 'true';
+
+  Future<String> fillCredentials(String host, String user, String pass) =>
+      evalString(buildFillJs(host, user, pass));
+
+  Future<void> clearSiteData() async {
+    final u = WebUri(url);
+    final cm = CookieManager.instance();
+    try {
+      final cookies = await cm.getCookies(url: u);
+      for (final c in cookies) {
+        await cm.deleteCookie(url: u, name: c.name, domain: c.domain, path: c.path ?? '/');
+      }
+    } catch (_) {}
+    await runScript('try{localStorage.clear();sessionStorage.clear();}catch(e){}');
+  }
+
+  Future<Map<String, String>?> certInfo() async {
+    try {
+      final c = await ctrl?.getCertificate();
+      if (c == null) return null;
+      final d = c.validNotAfterDate;
+      final until = d == null
+          ? '-'
+          : '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+      return {
+        'issuer': c.issuedBy?.OName ?? c.issuedBy?.CName ?? 'tidak diketahui',
+        'until': until,
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
   // ---------- Navigasi ----------
   Future<void> open(String input) async {
-    final target = resolve(input);
+    var target = resolve(input);
     if (target.isEmpty) return;
+    final w = SecGuard.check(target);
+    if (w != null) {
+      warn = w;
+      isHome = false;
+      hasError = false;
+      url = target;
+      onChanged();
+      return;
+    }
+    warn = null;
+    final up = SecGuard.upgrade(target);
+    if (up != null) {
+      _httpsOrigUrl = target;
+      _httpsUpgradedTo = up;
+      target = up;
+    }
     isHome = false;
     hasError = false;
     url = target;
@@ -430,7 +692,7 @@ class BrowserTab {
   // ---------- Injeksi ----------
   Future<void> _inject() async {
     final js = StringBuffer();
-    if (Store.webDark) js.write(_darkJs);
+    if (SitePrefs.dark(hostOf(url)) ?? Store.webDark) js.write(_darkJs);
     if (Store.adBlock) js.write(AdBlock.cosmeticJs(Uri.tryParse(url)?.host ?? ''));
     if (url.contains('.translate.goog')) js.write(_hideTranslateJs);
     if (devOpen) js.write('window.__lxBody=true;$helperJs');
