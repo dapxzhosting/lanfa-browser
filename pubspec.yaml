@@ -1,7 +1,7 @@
 name: lanfa_browser
 description: Lanfa Browser - browser ringan berbasis Flutter dengan WebView bawaan Android.
 publish_to: 'none'
-version: 1.5.0+6
+version: 1.6.0+7
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -15,6 +15,7 @@ dependencies:
   share_plus: ^10.1.2
   archive: ^3.6.1
   path_provider: ^2.1.4
+  local_auth: ^2.3.0
 
 dev_dependencies:
   flutter_test:

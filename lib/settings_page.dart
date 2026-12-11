@@ -1,4 +1,8 @@
 import 'package:flutter/material.dart';
+import 'adblock.dart';
+import 'adblock_page.dart';
+import 'applock.dart';
+import 'downloader.dart';
 import 'store.dart';
 import 'ui.dart';
 
@@ -179,6 +183,43 @@ class _SettingsPageState extends State<SettingsPage> {
                     Store.setAdBlock(v);
                     _changed = true;
                   });
+                  if (v) AdBlock.ensureLists();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.filter_alt_outlined),
+                title: const Text('Filter iklan'),
+                subtitle: const Text('EasyList, ABPindo, EasyPrivacy, daftar kustom'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const AdBlockPage()),
+                  );
+                  if (mounted) setState(() => _changed = true);
+                },
+              ),
+            ]),
+            _section('Unduhan', [
+              ListTile(
+                leading: const Icon(Icons.folder_outlined),
+                title: const Text('Folder unduhan'),
+                subtitle: Text(Store.dlFolder.isEmpty ? 'Download (bawaan)' : Store.dlFolderName),
+                trailing: Store.dlFolder.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Kembali ke Download',
+                        icon: const Icon(Icons.restart_alt_rounded),
+                        onPressed: () async {
+                          await Store.setDlFolder('', '');
+                          if (mounted) setState(() {});
+                        },
+                      ),
+                onTap: () async {
+                  final r = await Downloader.pickFolder();
+                  if (r == null) return;
+                  await Store.setDlFolder(r.uri, r.name);
+                  if (mounted) setState(() {});
                 },
               ),
             ]),
@@ -193,6 +234,30 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ]),
             _section('Privasi', [
+              SwitchListTile(
+                secondary: const Icon(Icons.fingerprint_rounded),
+                title: const Text('Kunci tab privat'),
+                subtitle: const Text('Minta sidik jari, wajah, atau PIN untuk membuka tab privat'),
+                value: Store.lockPrivate,
+                onChanged: (v) async {
+                  if (!await AppLock.supported()) {
+                    _snack('Atur kunci layar (PIN/pola/sidik jari) di Pengaturan Android dulu');
+                    return;
+                  }
+                  final ok = await AppLock.authenticate(v
+                      ? 'Konfirmasi untuk mengaktifkan kunci tab privat'
+                      : 'Konfirmasi untuk mematikan kunci tab privat');
+                  if (!ok || !mounted) return;
+                  setState(() => Store.setLockPrivate(v));
+                },
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.screenshot_monitor_outlined),
+                title: const Text('Blokir screenshot di tab privat'),
+                subtitle: const Text('Juga menyembunyikan pratinjau di daftar aplikasi terbaru'),
+                value: Store.blockShots,
+                onChanged: (v) => setState(() => Store.setBlockShots(v)),
+              ),
               ListTile(
                 leading: const Icon(Icons.history),
                 title: const Text('Hapus riwayat'),
@@ -239,7 +304,7 @@ class _SettingsPageState extends State<SettingsPage> {
             _section('Tentang', [
               const ListTile(
                 leading: Icon(Icons.info_outline),
-                title: Text('Lanfa Browser 1.5.0'),
+                title: Text('Lanfa Browser 1.6.0'),
                 subtitle: Text('Flutter • Engine: Android WebView'),
               ),
             ]),

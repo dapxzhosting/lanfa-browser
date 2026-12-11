@@ -68,3 +68,13 @@ Tetap memakai Android WebView bawaan, tetapi lewat `flutter_inappwebview` agar f
 - **Popup ekstensi Chrome** tampil sebagai **jendela mengambang** (geser, ubah ukuran, tutup)
 - **DevTools menempel di bawah halaman** dengan tampilan mirip Chrome: Elemen (pohon DOM, Styles/Computed/Layout, edit), Konsol, Sumber, Jaringan (header, preview, timing), Aplikasi (storage & cookie)
 - **Terjemahan** memakai translate.goog dengan banner "Tampilkan asli" yang bisa ditutup
+
+## Fitur v1.6.0
+- **Filter iklan (EasyList/ABPindo/EasyPrivacy)**: Pengaturan → Filter iklan. Daftar diunduh, dikonversi ke aturan blokir native (`ContentBlocker`, ~250 domain per aturan) + aturan sembunyikan elemen, diperbarui otomatis tiap 5 hari. Bisa menambah daftar kustom (URL `.txt`). Hanya aturan `||domain^` dan `##selector` sederhana yang dipakai.
+- **Mode baca**: Menu → Mode baca. Mengekstrak isi artikel (heuristik ala Readability), pilihan ukuran teks, tema (terang/sepia/gelap), dan font (serif/sans).
+- **Kunci tab privat**: Pengaturan → Privasi. Sidik jari/wajah/PIN perangkat (`local_auth`) diminta saat membuka tab privat dan setiap kembali ke app. Opsi blokir screenshot + pratinjau recents (`FLAG_SECURE`) untuk tab privat.
+- **Pengelola unduhan baru**: jeda/lanjut (HTTP Range, tetap bisa dilanjutkan setelah app ditutup), pilih folder tujuan (pemilih folder Android/SAF), ubah nama berkas sebelum unduh, buka file langsung, notifikasi progres + service latar belakang. Unduhan lama (DownloadManager) tetap tampil di bagian "Unduhan lama".
+  - Catatan: unduhan berhenti jika app digeser dari recents; tinggal tekan Lanjutkan.
+
+## Desain
+Palet **Senja** (`lib/theme.dart`) dan logo lentera menyala (`lib/logo.dart`, sumber SVG di `assets/logo/`). Ikon launcher (legacy + adaptive + monochrome) ada di `native/res` dan otomatis disalin oleh `tool/apply_native.sh`.

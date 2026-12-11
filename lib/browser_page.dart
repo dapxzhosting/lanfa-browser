@@ -4,19 +4,23 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart' hide Favicon;
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'adblock.dart';
+import 'applock.dart';
 import 'browser_tab.dart';
 import 'chrome_ext.dart';
 import 'devtools.dart';
+import 'downloader.dart';
 import 'downloads.dart';
 import 'ext_popup.dart';
 import 'extensions.dart';
 import 'extensions_page.dart';
+import 'reader.dart';
 import 'settings_page.dart';
 import 'store.dart';
 import 'ui.dart';
 import 'widgets.dart';
 
-const _incognitoBg = Color(0xFF2B2740);
+const _incognitoBg = Color(0xFF120C18);
 const _maxLiveTabs = 6;
 
 class _Sug {
@@ -43,7 +47,7 @@ class BrowserPage extends StatefulWidget {
   State<BrowserPage> createState() => _BrowserPageState();
 }
 
-class _BrowserPageState extends State<BrowserPage> {
+class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
   final List<BrowserTab> _tabs = [];
   int _current = 0;
   int _nextId = 1;
@@ -64,11 +68,77 @@ class _BrowserPageState extends State<BrowserPage> {
   ChromeExt? _fExt;
   String _fPath = '';
 
+  // Kunci tab privat & blokir screenshot
+  bool _privOk = false; // kunci sudah dibuka sejak app terakhir ke latar belakang
+  bool _authBusy = false;
+  bool _secureOn = false;
+  int _promptFor = -1; // id tab yang sudah diminta autentikasi
+
   BrowserTab get tab => _tabs[_current];
+
+  bool get _locked => Store.lockPrivate && _tabs.isNotEmpty && tab.incognito && !_privOk;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused && !_authBusy) {
+      _privOk = false;
+      _promptFor = -1;
+    } else if (state == AppLifecycleState.resumed && mounted) {
+      setState(() {});
+    }
+  }
+
+  Future<void> _unlock() async {
+    if (_authBusy) return;
+    _authBusy = true;
+    final ok = await AppLock.authenticate('Buka kunci tab privat');
+    _authBusy = false;
+    if (!mounted) return;
+    if (ok) _privOk = true;
+    setState(() {});
+  }
+
+  void _leavePrivate() {
+    final i = _tabs.indexWhere((t) => !t.incognito);
+    if (i >= 0) {
+      _select(i);
+    } else {
+      _newTab();
+    }
+  }
+
+  Widget _lockCover(ColorScheme cs) {
+    return Positioned.fill(
+      child: Container(
+        color: _incognitoBg,
+        alignment: Alignment.center,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.lock_outline_rounded, size: 56, color: Colors.white70),
+            const SizedBox(height: 14),
+            const Text('Tab privat terkunci',
+                style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 18),
+            FilledButton.icon(
+              onPressed: _unlock,
+              icon: const Icon(Icons.fingerprint_rounded),
+              label: const Text('Buka kunci'),
+            ),
+            TextButton(
+              onPressed: _leavePrivate,
+              child: const Text('Ke tab biasa', style: TextStyle(color: Colors.white70)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _addr.addListener(() {
       if (_addrFocus.hasFocus && mounted) setState(() {});
     });
@@ -89,6 +159,7 @@ class _BrowserPageState extends State<BrowserPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _tick?.cancel();
     _addr.dispose();
     _addrFocus.dispose();
@@ -265,6 +336,10 @@ class _BrowserPageState extends State<BrowserPage> {
   }
 
   Future<void> _onBack() async {
+    if (_locked) {
+      _leavePrivate();
+      return;
+    }
     if (_fExt != null) {
       setState(() => _fExt = null);
       return;
@@ -305,14 +380,13 @@ class _BrowserPageState extends State<BrowserPage> {
 
   Future<void> _download(DlRequest r) async {
     if (!mounted) return;
-    final name = (r.filename != null && r.filename!.isNotEmpty) ? r.filename! : _fileName(r.url);
-    final ok = await confirm(
-      context,
-      title: 'Unduh file?',
-      message: '$name\n${hostOf(r.url)}',
-      confirmText: 'Unduh',
-    );
-    if (!ok || !mounted) return;
+    if (!r.url.startsWith('http')) {
+      _snack('Jenis link ini belum didukung untuk diunduh');
+      return;
+    }
+    final name = Downloader.suggestName(r.url, r.filename);
+    final choice = await showDownloadDialog(context, name: name, host: hostOf(r.url));
+    if (choice == null || !mounted) return;
     var cookie = '';
     try {
       final cs = await CookieManager.instance().getCookies(
@@ -322,24 +396,47 @@ class _BrowserPageState extends State<BrowserPage> {
       cookie = cs.map((c) => '${c.name}=${c.value}').join('; ');
     } catch (_) {}
     try {
-      await Downloads.enqueue(
+      await Downloader.i.add(
         url: r.url,
-        name: r.filename,
-        ua: r.ua ?? tab.currentUA,
-        cookie: cookie,
-        referer: tab.isHome ? null : tab.url,
-        mime: r.mime,
+        name: choice.name,
+        nameAuto: choice.name == name && (r.filename == null || r.filename!.isEmpty),
+        mime: r.mime ?? '',
+        headers: {
+          'User-Agent': r.ua ?? tab.currentUA,
+          if (cookie.isNotEmpty) 'Cookie': cookie,
+          if (!tab.isHome) 'Referer': tab.url,
+        },
+        folder: choice.folder,
+        folderName: choice.folderName,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(
-          content: Text('Mengunduh $name'),
+          content: Text('Mengunduh ${choice.name}'),
           action: SnackBarAction(label: 'Lihat', onPressed: _openDownloads),
         ));
     } catch (e) {
       _snack('Gagal mengunduh: $e');
     }
+  }
+
+  Future<void> _openReader() async {
+    final c = tab.ctrl;
+    if (c == null || tab.isHome) return;
+    final a = await Reader.extract(c);
+    if (!mounted) return;
+    if (a == null) {
+      _snack('Halaman ini tidak cocok untuk mode baca');
+      return;
+    }
+    final t = tab;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ReaderPage(article: a, url: t.url, onOpenLink: (u) => t.open(u)),
+      ),
+    );
   }
 
   Future<bool> _confirmExternal(String url) async {
@@ -564,6 +661,21 @@ class _BrowserPageState extends State<BrowserPage> {
     final storeId = (!t.isHome) ? ChromeExtStore.idFrom(t.url) : null;
     final translated = !t.isHome && _isTranslated(t.url) && !t.translateDismissed;
 
+    // Blokir screenshot di tab privat
+    final wantSecure = Store.blockShots && t.incognito;
+    if (wantSecure != _secureOn) {
+      _secureOn = wantSecure;
+      AppLock.setSecure(wantSecure);
+    }
+    // Kunci tab privat: minta autentikasi sekali per tab / per kembali ke app
+    final locked = _locked;
+    if (locked && !_authBusy && _promptFor != t.id) {
+      _promptFor = t.id;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _unlock();
+      });
+    }
+
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle(
         statusBarColor: Colors.transparent,
@@ -578,7 +690,8 @@ class _BrowserPageState extends State<BrowserPage> {
         },
         child: Scaffold(
           backgroundColor: cs.surface,
-          body: SafeArea(
+          body: Stack(fit: StackFit.expand, children: [
+          SafeArea(
             top: !_fullscreen,
             bottom: !_fullscreen,
             child: Column(
@@ -655,6 +768,8 @@ class _BrowserPageState extends State<BrowserPage> {
               ],
             ),
           ),
+          if (locked) _lockCover(cs),
+          ]),
         ),
       ),
     );
@@ -1100,8 +1215,10 @@ class _BrowserPageState extends State<BrowserPage> {
           }, active: Store.webDark),
           _Act(Icons.shield_outlined, 'Blokir iklan', () {
             Store.setAdBlock(!Store.adBlock);
+            if (Store.adBlock) AdBlock.ensureLists();
             if (inPage) t.reloadPage();
           }, active: Store.adBlock),
+          _Act(Icons.chrome_reader_mode_outlined, 'Mode baca', _openReader, enabled: inPage),
           _Act(Icons.translate_rounded, translated ? 'Tampilkan asli' : 'Terjemahkan', _translate,
               enabled: inPage, active: translated),
           _Act(Icons.launch_rounded, 'Buka di app lain', () => _openExternal(t.url), enabled: inPage),

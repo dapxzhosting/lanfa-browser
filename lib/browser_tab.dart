@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'adblock.dart';
 import 'chrome_ext.dart';
 import 'extensions.dart' hide UserScript;
 import 'lx_js.dart';
@@ -27,18 +28,8 @@ const Map<String, String?> kUaPresets = {
 
 const _okSchemes = ['http', 'https', 'about', 'data', 'blob', 'file', 'javascript'];
 
-const _adHosts = [
-  'doubleclick.net', 'googlesyndication.com', 'googleadservices.com',
-  'adservice.google.com', 'adnxs.com', 'taboola.com', 'outbrain.com',
-  'popads.net', 'propellerads.com', 'exoclick.com', 'adsterra.com',
-  'pubmatic.com', 'rubiconproject.com', 'criteo.com', 'mgid.com',
-];
-
 const _darkJs =
     r'''(function(){if(document.getElementById("lanfa-dark"))return;var s=document.createElement("style");s.id="lanfa-dark";s.textContent="html{filter:invert(1) hue-rotate(180deg)!important;background:#fff!important}img,video,picture,canvas,iframe{filter:invert(1) hue-rotate(180deg)!important}";(document.head||document.documentElement).appendChild(s);})();''';
-
-const _adJs =
-    r'''(function(){if(document.getElementById("lanfa-ads"))return;var s=document.createElement("style");s.id="lanfa-ads";s.textContent=".adsbygoogle,ins.adsbygoogle,[id^=google_ads],iframe[src*=doubleclick],iframe[src*=googlesyndication],[aria-label=Advertisement],[class*=ad-banner],[class*=adbox],[id*=ad-container],[data-ad-slot]{display:none!important}";(document.head||document.documentElement).appendChild(s);})();''';
 
 // Sembunyikan bar bawaan Google Translate (kita punya banner sendiri).
 const _hideTranslateJs =
@@ -46,8 +37,6 @@ const _hideTranslateJs =
 
 const _faviconJs =
     r'''(function(){var l=document.querySelector("link[rel~=icon],link[rel=apple-touch-icon]");return l?l.href:"";})()''';
-
-bool _isBlockedHost(String h) => _adHosts.any((d) => h == d || h.endsWith('.$d'));
 
 class LogLine {
   final String level; // log/info/warning/error/debug, in, out
@@ -195,16 +184,8 @@ class BrowserTab {
         domStorageEnabled: true,
         databaseEnabled: true,
         allowsInlineMediaPlayback: true,
-        contentBlockers: Store.adBlock ? _blockers() : <ContentBlocker>[],
+        contentBlockers: Store.adBlock ? AdBlock.blockers : <ContentBlocker>[],
       );
-
-  List<ContentBlocker> _blockers() => [
-        for (final d in _adHosts)
-          ContentBlocker(
-            trigger: ContentBlockerTrigger(urlFilter: '.*${RegExp.escape(d)}.*'),
-            action: ContentBlockerAction(type: ContentBlockerActionType.BLOCK),
-          ),
-      ];
 
   String _lvl(ConsoleMessageLevel l) {
     if (l == ConsoleMessageLevel.ERROR) return 'error';
@@ -313,7 +294,7 @@ class BrowserTab {
           }
           return NavigationActionPolicy.CANCEL;
         }
-        if (Store.adBlock && _isBlockedHost(uri.host)) return NavigationActionPolicy.CANCEL;
+        if (Store.adBlock && AdBlock.isBlockedHost(uri.host)) return NavigationActionPolicy.CANCEL;
         return NavigationActionPolicy.ALLOW;
       },
       onDownloadStartRequest: (c, r) {
@@ -425,7 +406,7 @@ class BrowserTab {
   Future<void> _inject() async {
     final js = StringBuffer();
     if (Store.webDark) js.write(_darkJs);
-    if (Store.adBlock) js.write(_adJs);
+    if (Store.adBlock) js.write(AdBlock.cosmeticJs(Uri.tryParse(url)?.host ?? ''));
     if (url.contains('.translate.goog')) js.write(_hideTranslateJs);
     if (devOpen) js.write('window.__lxBody=true;$helperJs');
     if (js.isNotEmpty) await runScript(js.toString());

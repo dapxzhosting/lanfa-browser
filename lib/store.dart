@@ -81,6 +81,20 @@ class Store {
   static String get homepage => _p.getString('homepage') ?? '';
   static void setHomepage(String v) => _p.setString('homepage', v);
 
+  static bool get lockPrivate => _p.getBool('lockpriv') ?? false;
+  static void setLockPrivate(bool v) => _p.setBool('lockpriv', v);
+
+  static bool get blockShots => _p.getBool('blockshots') ?? true;
+  static void setBlockShots(bool v) => _p.setBool('blockshots', v);
+
+  /// Folder unduhan kustom (tree URI SAF). Kosong = folder Download bawaan.
+  static String get dlFolder => _p.getString('dlfolder') ?? '';
+  static String get dlFolderName => _p.getString('dlfoldername') ?? '';
+  static Future<void> setDlFolder(String uri, String name) async {
+    await _p.setString('dlfolder', uri);
+    await _p.setString('dlfoldername', name);
+  }
+
   static bool get usbDebug => _p.getBool('usbdebug') ?? false;
   static void setUsbDebug(bool v) => _p.setBool('usbdebug', v);
 

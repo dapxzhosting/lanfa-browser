@@ -1,18 +1,154 @@
 
+import android.Manifest
 import android.app.DownloadManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.view.WindowManager
+import android.webkit.MimeTypeMap
 import android.webkit.URLUtil
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
+import java.io.File
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
+    private var pendingPick: MethodChannel.Result? = null
+    private var doneId = 5000
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "lanfa/download")
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        // ---- Blokir screenshot (tab privat) ----
+        MethodChannel(messenger, "lanfa/secure").setMethodCallHandler { call, result ->
+            if (call.method == "secure") {
+                val on = call.argument<Boolean>("on") ?: false
+                if (on) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                result.success(true)
+            } else result.notImplemented()
+        }
+
+        // ---- Mesin unduhan (jeda/lanjut dikerjakan di Dart) ----
+        MethodChannel(messenger, "lanfa/dl2").setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "perms" -> {
+                        val need = ArrayList<String>()
+                        if (Build.VERSION.SDK_INT >= 33 &&
+                            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) need.add(Manifest.permission.POST_NOTIFICATIONS)
+                        if (Build.VERSION.SDK_INT in 23..28 &&
+                            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                        ) need.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 7002)
+                        result.success(true)
+                    }
+                    "progress" -> {
+                        val text = call.argument<String>("text") ?: "Mengunduh"
+                        val pct = call.argument<Int>("pct") ?: -1
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                        if (!DownloadService.running) {
+                            try {
+                                val i = Intent(this, DownloadService::class.java)
+                                i.putExtra("text", text)
+                                i.putExtra("pct", pct)
+                                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                            } catch (e: Exception) {
+                                // service opsional; unduhan tetap jalan
+                            }
+                        } else {
+                            nm.notify(DownloadService.NOTIF_ID, DownloadService.build(this, text, pct))
+                        }
+                        result.success(true)
+                    }
+                    "stop" -> {
+                        try { stopService(Intent(this, DownloadService::class.java)) } catch (e: Exception) {}
+                        result.success(true)
+                    }
+                    "done" -> {
+                        val title = call.argument<String>("title") ?: "Unduhan selesai"
+                        val text = call.argument<String>("text") ?: ""
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                        nm.notify(doneId++, DownloadService.buildDone(this, title, text))
+                        result.success(true)
+                    }
+                    "publish" -> {
+                        val src = call.argument<String>("src")!!
+                        val name = call.argument<String>("name") ?: "file"
+                        val mime = call.argument<String>("mime") ?: ""
+                        val tree = call.argument<String>("tree") ?: ""
+                        Thread {
+                            try {
+                                val uri = publish(File(src), name, mime, tree)
+                                runOnUiThread { result.success(uri) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("ERR", e.message ?: e.toString(), null) }
+                            }
+                        }.start()
+                    }
+                    "open" -> {
+                        val uri = Uri.parse(call.argument<String>("uri")!!)
+                        var mime = call.argument<String>("mime") ?: ""
+                        if (mime.isBlank() || mime == "application/octet-stream") {
+                            mime = contentResolver.getType(uri) ?: guessMime(call.argument<String>("name") ?: "")
+                        }
+                        val i = Intent(Intent.ACTION_VIEW)
+                        i.setDataAndType(uri, mime)
+                        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        try {
+                            startActivity(i)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "delete" -> {
+                        val uri = Uri.parse(call.argument<String>("uri")!!)
+                        var ok = false
+                        try {
+                            if (uri.scheme == "content") {
+                                if (DocumentsContract.isDocumentUri(this, uri)) {
+                                    ok = DocumentsContract.deleteDocument(contentResolver, uri)
+                                } else {
+                                    ok = contentResolver.delete(uri, null, null) > 0
+                                }
+                            } else if (uri.scheme == "file") {
+                                ok = File(uri.path!!).delete()
+                            }
+                        } catch (e: Exception) {}
+                        result.success(ok)
+                    }
+                    "pickFolder" -> {
+                        pendingPick?.success(null)
+                        pendingPick = result
+                        val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        i.addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                        )
+                        startActivityForResult(i, 7001)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("ERR", e.message, null)
+            }
+        }
+
+        // ---- Unduhan lama (DownloadManager), hanya untuk daftar lama ----
+        MethodChannel(messenger, "lanfa/download")
             .setMethodCallHandler { call, result ->
                 val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                 try {
@@ -82,5 +218,97 @@ class MainActivity : FlutterActivity() {
                     result.error("ERR", e.message, null)
                 }
             }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == 7001) {
+            val r = pendingPick
+            pendingPick = null
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    )
+                } catch (e: Exception) {}
+                val id = try { DocumentsContract.getTreeDocumentId(uri) } catch (e: Exception) { "" }
+                var label = id.substringAfter(':', id)
+                if (label.isEmpty()) label = "Penyimpanan"
+                r?.success(mapOf("uri" to uri.toString(), "name" to label))
+            } else {
+                r?.success(null)
+            }
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun guessMime(name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+
+    /** Salin berkas sementara ke tujuan akhir; hasilnya URI string. */
+    private fun publish(src: File, name: String, mime0: String, tree: String): String {
+        val mime = if (mime0.isBlank()) guessMime(name) else mime0
+        val resolver = contentResolver
+
+        if (tree.isNotEmpty()) {
+            val treeUri = Uri.parse(tree)
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            val doc = DocumentsContract.createDocument(resolver, parent, mime, name)
+                ?: throw Exception("Tidak bisa membuat file di folder tujuan")
+            val out = resolver.openOutputStream(doc, "w") ?: throw Exception("Tidak bisa menulis ke folder tujuan")
+            out.use { o -> src.inputStream().use { it.copyTo(o) } }
+            return doc.toString()
+        }
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues()
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            values.put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1)
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw Exception("Gagal membuat berkas di folder Download")
+            try {
+                val out = resolver.openOutputStream(uri, "w") ?: throw Exception("Tidak bisa menulis berkas")
+                out.use { o -> src.inputStream().use { it.copyTo(o) } }
+                val done = ContentValues()
+                done.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(uri, done, null, null)
+            } catch (e: Exception) {
+                try { resolver.delete(uri, null, null) } catch (x: Exception) {}
+                throw e
+            }
+            return uri.toString()
+        }
+
+        // Android 9 ke bawah: tulis langsung ke folder Download publik
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        dir.mkdirs()
+        var f = File(dir, name)
+        if (f.exists()) {
+            val base = name.substringBeforeLast('.', name)
+            val ext = name.substringAfterLast('.', "")
+            var n = 1
+            while (f.exists()) {
+                f = File(dir, if (ext.isEmpty()) "$base ($n)" else "$base ($n).$ext")
+                n++
+            }
+        }
+        src.inputStream().use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+        try {
+            @Suppress("DEPRECATION")
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            @Suppress("DEPRECATION")
+            val id = dm.addCompletedDownload(f.name, f.name, true, mime, f.absolutePath, f.length(), false)
+            val u = dm.getUriForDownloadedFile(id)
+            if (u != null) return u.toString()
+        } catch (e: Exception) {}
+        return Uri.fromFile(f).toString()
     }
 }

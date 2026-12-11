@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'logo.dart';
 import 'store.dart';
 
 /// Ikon situs (favicon): ikon dari halaman -> Google -> DuckDuckGo -> /favicon.ico -> huruf.
@@ -161,20 +162,7 @@ class HomeView extends StatelessWidget {
         children: [
           Row(
             children: [
-              Container(
-                width: 54,
-                height: 54,
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF6C5CE7), Color(0xFF00B894)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(18),
-                ),
-                child: Icon(incognito ? Icons.visibility_off_rounded : Icons.public,
-                    color: Colors.white, size: 30),
-              ),
+              LanfaLogo(size: 54, incognito: incognito),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(
@@ -182,8 +170,16 @@ class HomeView extends StatelessWidget {
                   children: [
                     Text(incognito ? 'Mode privat' : _greeting(),
                         style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant)),
-                    Text('Lanfa Browser',
-                        style: tt.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+                    Text.rich(TextSpan(children: [
+                      TextSpan(
+                          text: 'Lanfa',
+                          style: tt.headlineSmall
+                              ?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -.5)),
+                      TextSpan(
+                          text: ' Browser',
+                          style: tt.headlineSmall?.copyWith(
+                              fontWeight: FontWeight.w400, color: cs.onSurfaceVariant)),
+                    ])),
                   ],
                 ),
               ),
@@ -229,7 +225,7 @@ class HomeView extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: const Color(0xFF2B2740),
+                color: const Color(0xFF120C18),
                 borderRadius: BorderRadius.circular(24),
               ),
               child: const Column(

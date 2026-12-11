@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'downloader.dart';
+import 'store.dart';
 import 'ui.dart';
 
 /// Pengunduh memakai DownloadManager Android (lewat MethodChannel di MainActivity).
@@ -103,6 +105,90 @@ IconData _icon(String mime, String name) {
   return Icons.insert_drive_file_outlined;
 }
 
+/// Hasil dialog "Unduh file".
+class DlChoice {
+  final String name;
+  final String folder;
+  final String folderName;
+  DlChoice(this.name, this.folder, this.folderName);
+}
+
+/// Dialog konfirmasi unduhan: ubah nama berkas & pilih folder tujuan.
+Future<DlChoice?> showDownloadDialog(
+  BuildContext context, {
+  required String name,
+  required String host,
+}) {
+  final ctl = TextEditingController(text: name);
+  return showDialog<DlChoice>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setS) {
+        final custom = Store.dlFolder.isNotEmpty;
+        return AlertDialog(
+          title: const Text('Unduh file?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: ctl,
+                decoration: const InputDecoration(labelText: 'Nama berkas'),
+              ),
+              const SizedBox(height: 4),
+              Text(host, style: TextStyle(color: Theme.of(ctx).colorScheme.onSurfaceVariant)),
+              const SizedBox(height: 12),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                leading: const Icon(Icons.folder_outlined),
+                title: Text(custom ? Store.dlFolderName : 'Download'),
+                subtitle: const Text('Folder tujuan'),
+                trailing: Wrap(
+                  children: [
+                    if (custom)
+                      IconButton(
+                        tooltip: 'Kembali ke Download',
+                        icon: const Icon(Icons.restart_alt_rounded),
+                        onPressed: () async {
+                          await Store.setDlFolder('', '');
+                          setS(() {});
+                        },
+                      ),
+                    TextButton(
+                      onPressed: () async {
+                        final r = await Downloader.pickFolder();
+                        if (r != null) {
+                          await Store.setDlFolder(r.uri, r.name);
+                          setS(() {});
+                        }
+                      },
+                      child: const Text('Ubah'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+            FilledButton(
+              onPressed: () {
+                final n = ctl.text.trim();
+                Navigator.pop(
+                  ctx,
+                  DlChoice(n.isEmpty ? name : n, Store.dlFolder, Store.dlFolderName),
+                );
+              },
+              child: const Text('Unduh'),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+}
+
 class DownloadsPage extends StatefulWidget {
   const DownloadsPage({super.key});
 
@@ -111,36 +197,176 @@ class DownloadsPage extends StatefulWidget {
 }
 
 class _DownloadsPageState extends State<DownloadsPage> {
-  List<DlItem> _items = [];
+  List<DlItem> _legacy = [];
   bool _loaded = false;
-  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
-    _load();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _load());
+    Downloader.i.init().then((_) {
+      if (mounted) setState(() => _loaded = true);
+    });
+    _loadLegacy();
   }
 
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _load() async {
+  Future<void> _loadLegacy() async {
     final l = await Downloads.list();
-    if (mounted) {
-      setState(() {
-        _items = l;
-        _loaded = true;
-      });
-    }
+    if (mounted) setState(() => _legacy = l);
   }
 
   void _snack(String m) => ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(m)));
+
+  String _sub(DlTask d) {
+    switch (d.state) {
+      case DlState.done:
+        return 'Selesai • ${_fmt(d.total > 0 ? d.total : d.bytes)}'
+            '${d.folderName.isNotEmpty ? ' • ${d.folderName}' : ''}';
+      case DlState.failed:
+        return '${d.error ?? 'Gagal'} • ${_fmt(d.bytes)}${d.total > 0 ? ' / ${_fmt(d.total)}' : ''}';
+      case DlState.paused:
+        return 'Dijeda • ${_fmt(d.bytes)}${d.total > 0 ? ' / ${_fmt(d.total)}' : ''}';
+      case DlState.queued:
+        return 'Menunggu antrean…';
+      case DlState.running:
+        if (d.saving) return 'Menyimpan ke folder tujuan…';
+        final sp = d.speed > 0 ? ' • ${_fmt(d.speed.round())}/dtk' : '';
+        return '${_fmt(d.bytes)}${d.total > 0 ? ' / ${_fmt(d.total)}' : ''}$sp';
+    }
+  }
+
+  Future<void> _remove(DlTask d, {required bool withFile}) async {
+    final running = d.active;
+    final okc = await confirm(
+      context,
+      title: running
+          ? 'Batalkan unduhan?'
+          : withFile
+              ? 'Hapus beserta file?'
+              : 'Hapus dari daftar?',
+      message: withFile
+          ? '${d.name}\n\nFile juga akan dihapus dari perangkat.'
+          : running || d.canResume
+              ? '${d.name}\n\nData yang sudah terunduh akan dibuang.'
+              : '${d.name}\n\nFile tetap tersimpan di perangkat.',
+      confirmText: running ? 'Batalkan' : 'Hapus',
+      destructive: true,
+    );
+    if (!okc) return;
+    await Downloader.i.remove(d, deleteFile: withFile);
+  }
+
+  Widget _taskTile(ColorScheme cs, DlTask d) {
+    final showBar = d.state == DlState.running || d.state == DlState.paused;
+    return ListTile(
+      leading: Icon(_icon(d.mime, d.name), color: cs.primary),
+      title: Text(d.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(_sub(d),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: d.state == DlState.failed ? cs.error : null)),
+          if (showBar)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: LinearProgressIndicator(
+                value: d.state == DlState.running && d.saving ? null : d.progress,
+              ),
+            ),
+        ],
+      ),
+      onTap: d.state == DlState.done
+          ? () async {
+              if (!await Downloader.i.open(d)) {
+                _snack('File tidak ditemukan atau tidak ada aplikasi untuk membukanya');
+              }
+            }
+          : null,
+      trailing: d.state == DlState.done
+          ? PopupMenuButton<String>(
+              onSelected: (v) async {
+                switch (v) {
+                  case 'open':
+                    if (!await Downloader.i.open(d)) _snack('Tidak bisa membuka file ini');
+                  case 'copy':
+                    await Clipboard.setData(ClipboardData(text: d.url));
+                    _snack('Link disalin');
+                  case 'list':
+                    _remove(d, withFile: false);
+                  case 'file':
+                    _remove(d, withFile: true);
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'open', child: Text('Buka')),
+                PopupMenuItem(value: 'copy', child: Text('Salin link')),
+                PopupMenuItem(value: 'list', child: Text('Hapus dari daftar')),
+                PopupMenuItem(value: 'file', child: Text('Hapus beserta file')),
+              ],
+            )
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (d.canResume)
+                  IconButton(
+                    tooltip: 'Lanjutkan',
+                    icon: const Icon(Icons.play_arrow_rounded),
+                    onPressed: () => Downloader.i.resume(d),
+                  )
+                else
+                  IconButton(
+                    tooltip: 'Jeda',
+                    icon: const Icon(Icons.pause_rounded),
+                    onPressed: d.saving ? null : () => Downloader.i.pause(d),
+                  ),
+                IconButton(
+                  tooltip: 'Batalkan',
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: d.saving ? null : () => _remove(d, withFile: false),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _legacyTile(ColorScheme cs, DlItem d) {
+    final sub = d.ok
+        ? 'Selesai • ${_fmt(d.total > 0 ? d.total : d.bytes)}'
+        : d.failed
+            ? 'Gagal'
+            : d.status == 4
+                ? 'Dijeda'
+                : '${_fmt(d.bytes)}${d.total > 0 ? ' / ${_fmt(d.total)}' : ''}';
+    return ListTile(
+      leading: Icon(_icon(d.mime, d.title), color: cs.primary),
+      title: Text(d.title.isEmpty ? 'File' : d.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Text(sub, style: TextStyle(color: d.failed ? cs.error : null)),
+      onTap: d.ok
+          ? () async {
+              final ok = await Downloads.open(d.id);
+              if (!ok) _snack('Tidak ada aplikasi untuk membuka file ini');
+            }
+          : null,
+      trailing: IconButton(
+        icon: const Icon(Icons.delete_outline_rounded),
+        onPressed: () async {
+          final okc = await confirm(
+            context,
+            title: 'Hapus unduhan?',
+            message: '${d.title}\n\nFile juga akan dihapus dari perangkat.',
+            confirmText: 'Hapus',
+            destructive: true,
+          );
+          if (!okc) return;
+          await Downloads.remove(d.id);
+          _loadLegacy();
+        },
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -149,67 +375,38 @@ class _DownloadsPageState extends State<DownloadsPage> {
       appBar: AppBar(title: const Text('Unduhan')),
       body: !_loaded
           ? const Center(child: CircularProgressIndicator())
-          : _items.isEmpty
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.download_done_rounded, size: 64, color: cs.onSurfaceVariant),
-                      const SizedBox(height: 12),
-                      Text('Belum ada unduhan', style: TextStyle(color: cs.onSurfaceVariant)),
+          : AnimatedBuilder(
+              animation: Downloader.i,
+              builder: (_, __) {
+                final tasks = Downloader.i.tasks;
+                if (tasks.isEmpty && _legacy.isEmpty) {
+                  return Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.download_done_rounded, size: 64, color: cs.onSurfaceVariant),
+                        const SizedBox(height: 12),
+                        Text('Belum ada unduhan', style: TextStyle(color: cs.onSurfaceVariant)),
+                      ],
+                    ),
+                  );
+                }
+                return ListView(
+                  children: [
+                    for (final d in tasks) _taskTile(cs, d),
+                    if (_legacy.isNotEmpty) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+                        child: Text('Unduhan lama',
+                            style: TextStyle(
+                                color: cs.primary, fontWeight: FontWeight.w700, fontSize: 13)),
+                      ),
+                      for (final d in _legacy) _legacyTile(cs, d),
                     ],
-                  ),
-                )
-              : ListView.builder(
-                  itemCount: _items.length,
-                  itemBuilder: (_, i) {
-                    final d = _items[i];
-                    final sub = d.ok
-                        ? 'Selesai • ${_fmt(d.total > 0 ? d.total : d.bytes)}'
-                        : d.failed
-                            ? 'Gagal'
-                            : d.status == 4
-                                ? 'Dijeda'
-                                : '${_fmt(d.bytes)}${d.total > 0 ? ' / ${_fmt(d.total)}' : ''}';
-                    return ListTile(
-                      leading: Icon(_icon(d.mime, d.title), color: cs.primary),
-                      title: Text(d.title.isEmpty ? 'File' : d.title,
-                          maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(sub, style: TextStyle(color: d.failed ? cs.error : null)),
-                          if (d.running)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 4),
-                              child: LinearProgressIndicator(value: d.progress),
-                            ),
-                        ],
-                      ),
-                      onTap: d.ok
-                          ? () async {
-                              final ok = await Downloads.open(d.id);
-                              if (!ok) _snack('Tidak ada aplikasi untuk membuka file ini');
-                            }
-                          : null,
-                      trailing: IconButton(
-                        icon: Icon(d.running ? Icons.close_rounded : Icons.delete_outline_rounded),
-                        onPressed: () async {
-                          final okc = await confirm(
-                            context,
-                            title: d.running ? 'Batalkan unduhan?' : 'Hapus unduhan?',
-                            message: '${d.title}\n\nFile juga akan dihapus dari perangkat.',
-                            confirmText: d.running ? 'Batalkan' : 'Hapus',
-                            destructive: true,
-                          );
-                          if (!okc) return;
-                          await Downloads.remove(d.id);
-                          _load();
-                        },
-                      ),
-                    );
-                  },
-                ),
+                  ],
+                );
+              },
+            ),
     );
   }
 }
