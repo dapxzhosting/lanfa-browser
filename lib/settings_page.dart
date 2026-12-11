@@ -3,6 +3,7 @@ import 'adblock.dart';
 import 'adblock_page.dart';
 import 'applock.dart';
 import 'downloader.dart';
+import 'daily.dart';
 import 'store.dart';
 import 'ui.dart';
 
@@ -301,6 +302,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 },
               ),
             ]),
+            _section('Browsing harian', DailySettings.tiles(() => setState(() {}))),
             _section('Tentang', [
               const ListTile(
                 leading: Icon(Icons.info_outline),

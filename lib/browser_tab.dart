@@ -6,6 +6,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'adblock.dart';
 import 'chrome_ext.dart';
+import 'daily_prefs.dart';
 import 'extensions.dart' hide UserScript;
 import 'lx_js.dart';
 import 'store.dart';
@@ -69,6 +70,8 @@ class BrowserTab {
   final void Function(BrowserTab tab)? onCloseRequest;
 
   InAppWebViewController? ctrl;
+  PullToRefreshController? _ptr; // tarik ke bawah untuk muat ulang
+  int _ptrGen = -1;
 
   String url = '';
   String title = 'Tab baru';
@@ -196,9 +199,29 @@ class BrowserTab {
   }
 
   // ---------- Widget WebView ----------
+  PullToRefreshController? _pullCtl() {
+    if (!DailyPrefs.pull) return null;
+    if (_ptr == null || _ptrGen != _gen) {
+      _ptr = PullToRefreshController(
+        settings: PullToRefreshSettings(color: const Color(0xFFFF8A3D)),
+        onRefresh: () async {
+          final c = ctrl;
+          if (c != null) {
+            await c.reload();
+          } else {
+            _ptr?.endRefreshing();
+          }
+        },
+      );
+      _ptrGen = _gen;
+    }
+    return _ptr;
+  }
+
   Widget view() {
     return InAppWebView(
       key: ValueKey('wv_${id}_$_gen'),
+      pullToRefreshController: _pullCtl(),
       windowId: windowId,
       initialUrlRequest: (windowId == null && _startUrl != null)
           ? URLRequest(url: WebUri(_startUrl!))
@@ -236,6 +259,7 @@ class BrowserTab {
         onChanged();
       },
       onLoadStop: (c, u) async {
+        _ptr?.endRefreshing();
         url = u?.toString() ?? url;
         loading = false;
         progressN.value = 100;
@@ -273,6 +297,7 @@ class BrowserTab {
         onChanged();
       },
       onReceivedError: (c, req, err) {
+        _ptr?.endRefreshing();
         if (req.isForMainFrame == true && !err.description.contains('ERR_ABORTED')) {
           hasError = true;
           errorText = err.description;

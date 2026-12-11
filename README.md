@@ -78,3 +78,12 @@ Tetap memakai Android WebView bawaan, tetapi lewat `flutter_inappwebview` agar f
 
 ## Desain
 Palet **Senja** (`lib/theme.dart`) dan logo lentera menyala (`lib/logo.dart`, sumber SVG di `assets/logo/`). Ikon launcher (legacy + adaptive + monochrome) ada di `native/res` dan otomatis disalin oleh `tool/apply_native.sh`.
+
+## Browsing harian (v1.9.0)
+Semua logika baru ada di `lib/daily.dart` dan `lib/daily_prefs.dart`; file lama hanya disambungkan seperlunya.
+- **Grup tab**: di pengelola tab, ketuk **Grup baru** atau tekan lama kartu tab untuk memasukkannya ke grup (nama + warna). Chip di atas menyaring tab per grup; tekan lama chip untuk ubah nama/warna, tutup semua tab grup, atau hapus grup. Grup tersimpan dan ikut dipulihkan bersama sesi tab.
+- **Tab ditutup**: tombol **Urungkan** muncul setelah menutup tab; tekan lama tombol hitungan tab (bar bawah) atau pakai Menu → *Tab ditutup* / chip *Tab ditutup* untuk membuka lagi (15 terakhir, tab privat tidak dicatat).
+- **Gestur**: geser dari tepi kiri/kanan = mundur/maju; geser address bar ke kiri/kanan = pindah tab; tarik ke bawah = muat ulang. Semuanya bisa dimatikan di Pengaturan → *Browsing harian*.
+- **Suara & QR**: ikon mik dan pemindai QR di address bar (beranda / saat mengetik) dan di Menu. Tautan dari QR selalu dikonfirmasi dulu sebelum dibuka.
+- **Bilah tab**: di layar lebar (≥ 600 dp) atau landscape muncul bilah tab horizontal di bawah address bar (tekan lama = atur grup).
+- Baru: izin `RECORD_AUDIO` dan `CAMERA` (ditambahkan otomatis oleh `tool/apply_native.sh`), paket `speech_to_text` dan `mobile_scanner`. Jalankan ulang `bash setup.sh` (atau `bash tool/apply_native.sh` + `flutter pub get`).

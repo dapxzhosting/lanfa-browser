@@ -16,6 +16,8 @@ dependencies:
   archive: ^3.6.1
   path_provider: ^2.1.4
   local_auth: ^2.3.0
+  speech_to_text: ^7.0.0
+  mobile_scanner: ^6.0.2
 
 dev_dependencies:
   flutter_test:

@@ -8,6 +8,8 @@ import 'adblock.dart';
 import 'applock.dart';
 import 'browser_tab.dart';
 import 'chrome_ext.dart';
+import 'daily.dart';
+import 'daily_prefs.dart';
 import 'devtools.dart';
 import 'downloader.dart';
 import 'downloads.dart';
@@ -143,6 +145,8 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       if (_addrFocus.hasFocus && mounted) setState(() {});
     });
     _addrFocus.addListener(_onFocus);
+    TabGroups.load();
+    ClosedTabs.load();
 
     final saved = Store.savedTabs;
     if (saved.isEmpty) {
@@ -151,6 +155,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       for (final u in saved.take(10)) {
         _tabs.add(_mk(restore: u));
       }
+      TabGroups.restoreAssignments(_tabs);
       _current = Store.savedIndex.clamp(0, _tabs.length - 1).toInt();
       tab.ensureLoaded();
       _syncAddr();
@@ -242,6 +247,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     var idx = list.indexOf(tab);
     if (idx < 0) idx = 0;
     Store.saveTabs(list.map((t) => t.isHome ? '' : t.url).toList(), idx);
+    TabGroups.saveAssignments(list);
   }
 
   void _snack(String m) {
@@ -311,7 +317,10 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     if (mounted) setState(() {});
   }
 
-  void _closeTab(int i) {
+  void _closeTab(int i, {bool undo = true}) {
+    final closing = _tabs[i];
+    final recorded = ClosedTabs.push(closing);
+    if (recorded && undo) _undoSnack(closing.title);
     if (_tabs.length == 1) {
       _tabs.clear();
       _newTab();
@@ -332,6 +341,90 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
 
   void _submit(String v) {
     _addrFocus.unfocus();
+    tab.open(v);
+  }
+
+  // ---------- Browsing harian: tab ditutup, grup, gestur, suara/QR ----------
+  void _undoSnack(String title) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: const Text('Tab ditutup'),
+        duration: const Duration(seconds: 4),
+        action: SnackBarAction(label: 'Urungkan', onPressed: _reopenLast),
+      ));
+  }
+
+  void _reopen(ClosedTab c) {
+    ClosedTabs.remove(c);
+    _newTab(url: c.url);
+    final g = TabGroups.byId(c.group);
+    if (g != null) {
+      TabGroups.assign(tab, g.id);
+      _persist();
+      if (mounted) setState(() {});
+    }
+  }
+
+  void _reopenLast() {
+    final c = ClosedTabs.last;
+    if (c == null) {
+      _snack('Belum ada tab yang ditutup');
+      return;
+    }
+    _reopen(c);
+  }
+
+  void _openClosed() {
+    showClosedTabs(context, onReopen: _reopen);
+  }
+
+  void _closeGroup(int gid) {
+    final cur = tab;
+    final victims = _tabs.where((t) => TabGroups.of(t) == gid).toList();
+    if (victims.isEmpty) return;
+    for (final t in victims.reversed) {
+      ClosedTabs.push(t);
+    }
+    setState(() => _tabs.removeWhere((t) => TabGroups.of(t) == gid));
+    if (_tabs.isEmpty) {
+      _newTab();
+      return;
+    }
+    final idx = _tabs.indexOf(cur);
+    setState(() => _current = idx >= 0 ? idx : _current.clamp(0, _tabs.length - 1).toInt());
+    tab.ensureLoaded();
+    _syncAddr();
+    _persist();
+  }
+
+  void _switchBy(int d) {
+    final n = _current + d;
+    if (n < 0 || n >= _tabs.length) return;
+    HapticFeedback.selectionClick();
+    _select(n);
+  }
+
+  Future<void> _voice() async {
+    _addrFocus.unfocus();
+    final q = await voiceSearch(context);
+    if (q == null || !mounted) return;
+    tab.open(q);
+  }
+
+  Future<void> _qr() async {
+    _addrFocus.unfocus();
+    final v = await scanQr(context);
+    if (v == null || !mounted) return;
+    final isUrl = RegExp(r'^https?://', caseSensitive: false).hasMatch(v);
+    final ok = await confirm(
+      context,
+      title: isUrl ? 'Buka tautan dari QR?' : 'Cari teks dari QR?',
+      message: v,
+      confirmText: isUrl ? 'Buka' : 'Cari',
+    );
+    if (!ok || !mounted) return;
     tab.open(v);
   }
 
@@ -696,7 +789,25 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
             bottom: !_fullscreen,
             child: Column(
               children: [
-                if (!_fullscreen) _topBar(cs, t),
+                if (!_fullscreen)
+                  SwipeTabs(
+                    enabled: DailyPrefs.barSwipe && !_addrFocus.hasFocus && _tabs.length > 1,
+                    onPrev: () => _switchBy(-1),
+                    onNext: () => _switchBy(1),
+                    child: _topBar(cs, t),
+                  ),
+                if (!_fullscreen && useTabStrip(context))
+                  TabStrip(
+                    tabs: _tabs,
+                    current: _current,
+                    onSelect: _select,
+                    onClose: (i) => _closeTab(i),
+                    onNew: _newTab,
+                    onLongPress: (x) => showGroupPicker(context, x, onChanged: () {
+                      setState(() {});
+                      _persist();
+                    }),
+                  ),
                 SizedBox(
                   height: 3,
                   child: (t.loading && !t.isHome)
@@ -718,12 +829,19 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                     builder: (ctx, cons) => Stack(
                       children: [
                         Positioned.fill(
-                          child: IndexedStack(
-                            index: _current,
-                            children: [
-                              for (final x in _tabs)
-                                (x.live || identical(x, t)) ? _body(x) : const SizedBox.shrink(),
-                            ],
+                          child: EdgeSwipe(
+                            enabled: DailyPrefs.edgeSwipe && !_fullscreen,
+                            canBack: !t.isHome && t.canBack,
+                            canForward: !t.isHome && t.canForward,
+                            onBack: () => t.goBack(),
+                            onForward: () => t.goForward(),
+                            child: IndexedStack(
+                              index: _current,
+                              children: [
+                                for (final x in _tabs)
+                                  (x.live || identical(x, t)) ? _body(x) : const SizedBox.shrink(),
+                              ],
+                            ),
                           ),
                         ),
                         if (showSug) Positioned.fill(child: _suggestions(cs)),
@@ -922,6 +1040,19 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                     size: 22, color: fg),
                 onPressed: () => t.loading ? t.stop() : t.reloadPage(),
               ),
+            ] else if (t.isHome || typing) ...[
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Cari dengan suara',
+                icon: Icon(Icons.mic_none_rounded, size: 22, color: fg),
+                onPressed: _voice,
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Pindai kode QR',
+                icon: Icon(Icons.qr_code_scanner_rounded, size: 22, color: fg),
+                onPressed: _qr,
+              ),
             ] else
               const SizedBox(width: 8),
           ],
@@ -1057,6 +1188,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
               InkWell(
                 borderRadius: BorderRadius.circular(10),
                 onTap: _showTabs,
+                onLongPress: _openClosed,
                 child: Container(
                   width: 30,
                   height: 30,
@@ -1088,12 +1220,18 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
   Future<void> _showTabs() async {
     await tab.capture();
     if (!mounted) return;
+    int? filter; // grup yang sedang disaring (null = semua)
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) {
+          if (filter != null && TabGroups.byId(filter) == null) filter = null;
+          final shown = [
+            for (var k = 0; k < _tabs.length; k++)
+              if (filter == null || TabGroups.of(_tabs[k]) == filter) k,
+          ];
           return SizedBox(
             height: MediaQuery.of(ctx).size.height * .8,
             child: Column(
@@ -1121,6 +1259,9 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                           );
                           if (!ok || !ctx.mounted) return;
                           Navigator.pop(ctx);
+                          for (final x in _tabs.reversed) {
+                            ClosedTabs.push(x);
+                          }
                           _tabs.clear();
                           _newTab();
                         },
@@ -1145,6 +1286,39 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
+                GroupChips(
+                  tabs: _tabs,
+                  selected: filter,
+                  onSelect: (g) => setSheet(() => filter = g),
+                  onNew: () async {
+                    final g = await promptGroup(ctx);
+                    if (g == null) return;
+                    TabGroups.assign(tab, g.id);
+                    _persist();
+                    setSheet(() => filter = g.id);
+                    if (mounted) setState(() {});
+                  },
+                  onClosed: () {
+                    Navigator.pop(ctx);
+                    _openClosed();
+                  },
+                  onLongPress: (g) => showGroupMenu(
+                    ctx,
+                    g,
+                    tabCount: _tabs.where((x) => TabGroups.of(x) == g.id).length,
+                    onChanged: () => setSheet(() {}),
+                    onCloseTabs: () {
+                      _closeGroup(g.id);
+                      if (ctx.mounted) setSheet(() {});
+                    },
+                    onDelete: () {
+                      TabGroups.remove(g, _tabs);
+                      _persist();
+                      if (ctx.mounted) setSheet(() {});
+                      if (mounted) setState(() {});
+                    },
+                  ),
+                ),
                 Expanded(
                   child: GridView.builder(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
@@ -1154,19 +1328,28 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                       crossAxisSpacing: 12,
                       childAspectRatio: 1.1,
                     ),
-                    itemCount: _tabs.length,
-                    itemBuilder: (_, i) => _TabCard(
-                      tab: _tabs[i],
-                      selected: i == _current,
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        _select(i);
-                      },
-                      onClose: () {
-                        _closeTab(i);
-                        setSheet(() {});
-                      },
-                    ),
+                    itemCount: shown.length,
+                    itemBuilder: (_, j) {
+                      final i = shown[j];
+                      return _TabCard(
+                        tab: _tabs[i],
+                        selected: i == _current,
+                        groupColor: TabGroups.groupOf(_tabs[i])?.c,
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _select(i);
+                        },
+                        onLongPress: () => showGroupPicker(ctx, _tabs[i], onChanged: () {
+                          _persist();
+                          setSheet(() {});
+                          if (mounted) setState(() {});
+                        }),
+                        onClose: () {
+                          _closeTab(i, undo: false);
+                          setSheet(() {});
+                        },
+                      );
+                    },
                   ),
                 ),
               ],
@@ -1193,6 +1376,10 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
         final items = <_Act>[
           _Act(Icons.add_box_outlined, 'Tab baru', () => _newTab()),
           _Act(Icons.visibility_off_outlined, 'Tab privat', () => _newTab(incognito: true)),
+          _Act(Icons.restore_from_trash_outlined, 'Tab ditutup', _openClosed,
+              enabled: !ClosedTabs.isEmpty),
+          _Act(Icons.mic_none_rounded, 'Cari suara', _voice),
+          _Act(Icons.qr_code_scanner_rounded, 'Pindai QR', _qr),
           _Act(marked ? Icons.star_rounded : Icons.star_border_rounded,
               marked ? 'Hapus bookmark' : 'Bookmark', () async {
             final added = await Store.toggleBookmark(t.title, t.url);
@@ -1480,11 +1667,15 @@ class _TabCard extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
   final VoidCallback onClose;
+  final Color? groupColor;
+  final VoidCallback? onLongPress;
   const _TabCard({
     required this.tab,
     required this.selected,
     required this.onTap,
     required this.onClose,
+    this.groupColor,
+    this.onLongPress,
   });
 
   @override
@@ -1499,6 +1690,7 @@ class _TabCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Container(
           decoration: BoxDecoration(
             border: Border.all(color: selected ? cs.primary : Colors.transparent, width: 2),
@@ -1511,6 +1703,14 @@ class _TabCard extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(12, 4, 2, 0),
                 child: Row(
                   children: [
+                    if (groupColor != null) ...[
+                      Container(
+                        width: 9,
+                        height: 9,
+                        decoration: BoxDecoration(color: groupColor, shape: BoxShape.circle),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
                     if (inc)
                       Icon(Icons.visibility_off_outlined, size: 16, color: fg)
                     else if (tab.isHome)

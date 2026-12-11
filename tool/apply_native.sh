@@ -23,6 +23,21 @@ add_perm android.permission.USE_BIOMETRIC ""
 add_perm android.permission.FOREGROUND_SERVICE ""
 add_perm android.permission.FOREGROUND_SERVICE_DATA_SYNC ""
 add_perm android.permission.POST_NOTIFICATIONS ""
+add_perm android.permission.RECORD_AUDIO ""
+add_perm android.permission.CAMERA ""
+
+# Kamera tidak wajib (app tetap bisa dipasang di perangkat tanpa kamera)
+grep -q 'android.hardware.camera' "$M" || \
+  sed -i 's#<application#<uses-feature android:name="android.hardware.camera" android:required="false"/>\n    <application#' "$M"
+
+# Pencarian suara (speech_to_text) perlu visibilitas RecognitionService di Android 11+
+if ! grep -q 'RecognitionService' "$M"; then
+  if grep -q '</queries>' "$M"; then
+    sed -i 's#</queries>#    <intent><action android:name="android.speech.RecognitionService"/></intent>\n    </queries>#' "$M"
+  else
+    sed -i 's#</manifest>#    <queries>\n        <intent><action android:name="android.speech.RecognitionService"/></intent>\n    </queries>\n</manifest>#' "$M"
+  fi
+fi
 
 # Service foreground untuk unduhan di latar belakang
 grep -q 'DownloadService' "$M" || \
