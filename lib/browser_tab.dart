@@ -206,6 +206,7 @@ class BrowserTab {
         loadWithOverviewMode: true,
         domStorageEnabled: true,
         databaseEnabled: true,
+        allowFileAccess: true, // buka salinan offline (file://...mht)
         allowsInlineMediaPlayback: true,
         contentBlockers: Store.adBlock ? AdBlock.blockers : <ContentBlocker>[],
       );

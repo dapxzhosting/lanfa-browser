@@ -97,3 +97,11 @@ Logika di `lib/security_store.dart`, tampilan di `lib/security_ui.dart`.
 - **Pelacak**: ikon perisai + jumlah domain pelacak/iklan di address bar; daftar di Info situs; total kumulatif di Pengaturan.
 - **Per situs**: web gelap, mode desktop, ukuran teks; plus "Hapus cookie & data situs".
 - Baru: paket `flutter_secure_storage`, `permission_handler`; izin lokasi (`apply_native.sh`). Jalankan ulang `bash setup.sh`.
+
+## Konten & offline (v1.11.0)
+Modul baru: `lib/offline.dart`, `lib/page_export.dart`, `lib/media_tools.dart`, `lib/reader_plus.dart`.
+- **Simpan offline & Baca nanti**: Menu → *Simpan halaman*. Halaman disimpan sebagai MHTML (`saveWebArchive`) di folder privat app; daftar ada di Menu → *Offline* (tab Baca nanti / Offline), bisa dibagikan sebagai `.mht`. Tab privat tidak menyimpan halaman.
+- **PDF & screenshot penuh**: PDF lewat dialog cetak Android ("Simpan sebagai PDF"). Screenshot penuh menggulir halaman, menyambung potongan, lalu menyimpan PNG ke Unduhan (maks ~16.000 px).
+- **Pemutar media** (Menu → *Media*): daftar video/audio di halaman, kecepatan 0.5x–3x, picture-in-picture, putar di latar belakang (service + notifikasi), dan unduh (link langsung atau blob; HLS/MSE tidak didukung).
+- **Mode baca lanjut**: baca keras (`flutter_tts`, ID/EN, kecepatan, lompat paragraf), sorot teks lewat menu seleksi (tersimpan per artikel), ekspor artikel ke PDF. Kelas `ReaderPage` lama di `reader.dart` tidak diubah.
+- Baru: paket `flutter_tts`; `apply_native.sh` menambah service media, PiP, dan izin `FOREGROUND_SERVICE_MEDIA_PLAYBACK`. Jalankan ulang `bash setup.sh`.

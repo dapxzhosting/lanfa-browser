@@ -11,6 +11,7 @@ PKG=$(grep -m1 '^package ' "$KT" | sed 's/^package //; s/\r//')
 KDIR=$(dirname "$KT")
 { echo "package $PKG"; cat native/MainActivity.kt.tpl; } > "$KT"
 { echo "package $PKG"; cat native/DownloadService.kt.tpl; } > "$KDIR/DownloadService.kt"
+{ echo "package $PKG"; cat native/MediaService.kt.tpl; } > "$KDIR/MediaService.kt"
 
 M=android/app/src/main/AndroidManifest.xml
 add_perm() {
@@ -28,6 +29,7 @@ add_perm android.permission.CAMERA ""
 add_perm android.permission.MODIFY_AUDIO_SETTINGS ""
 add_perm android.permission.ACCESS_COARSE_LOCATION ""
 add_perm android.permission.ACCESS_FINE_LOCATION ""
+add_perm android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK ""
 
 # Kamera tidak wajib (app tetap bisa dipasang di perangkat tanpa kamera)
 grep -q 'android.hardware.camera' "$M" || \
@@ -45,6 +47,23 @@ fi
 # Service foreground untuk unduhan di latar belakang
 grep -q 'DownloadService' "$M" || \
   sed -i 's#</application>#    <service android:name=".DownloadService" android:exported="false" android:foregroundServiceType="dataSync"/>\n    </application>#' "$M"
+
+# Putar media di latar belakang (service foreground tipe mediaPlayback)
+grep -q 'MediaService' "$M" || \
+  sed -i 's#</application>#    <service android:name=".MediaService" android:exported="false" android:foregroundServiceType="mediaPlayback"/>\n    </application>#' "$M"
+
+# Picture-in-picture untuk pemutar media
+grep -q 'supportsPictureInPicture' "$M" || \
+  sed -i 's#<activity#<activity android:supportsPictureInPicture="true"#' "$M"
+
+# Baca keras (flutter_tts) perlu visibilitas mesin TTS di Android 11+
+if ! grep -q 'TTS_SERVICE' "$M"; then
+  if grep -q '</queries>' "$M"; then
+    sed -i 's#</queries>#    <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>\n    </queries>#' "$M"
+  else
+    sed -i 's#</manifest>#    <queries>\n        <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>\n    </queries>\n</manifest>#' "$M"
+  fi
+fi
 
 # local_auth: tema Activity harus turunan Theme.AppCompat (Android 8 ke bawah)
 for S in android/app/src/main/res/values*/styles.xml; do

@@ -20,6 +20,10 @@ import 'ext_popup.dart';
 import 'extensions.dart';
 import 'extensions_page.dart';
 import 'reader.dart';
+import 'media_tools.dart';
+import 'offline.dart';
+import 'page_export.dart';
+import 'reader_plus.dart';
 import 'settings_page.dart';
 import 'store.dart';
 import 'ui.dart';
@@ -757,7 +761,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => ReaderPage(article: a, url: t.url, onOpenLink: (u) => t.open(u)),
+        builder: (_) => ReaderPlusPage(article: a, url: t.url, onOpenLink: (u) => t.open(u)),
       ),
     );
   }
@@ -1608,6 +1612,169 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     );
   }
 
+  // ---------- Konten & offline (v1.11) ----------
+  void _contentSnack(String m, {String? label, VoidCallback? onTap}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(m),
+        duration: const Duration(seconds: 4),
+        action: label == null ? null : SnackBarAction(label: label, onPressed: onTap ?? () {}),
+      ));
+  }
+
+  bool _canSavePage() {
+    if (tab.isHome || tab.ctrl == null) {
+      _snack('Buka halaman dulu');
+      return false;
+    }
+    return true;
+  }
+
+  void _saveSheet() {
+    if (!_canSavePage()) return;
+    final later = OfflineStore.isLater(tab.url);
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) {
+        Widget item(IconData icon, String title, String sub, VoidCallback f) => ListTile(
+              leading: Icon(icon),
+              title: Text(title),
+              subtitle: Text(sub),
+              onTap: () {
+                Navigator.pop(ctx);
+                f();
+              },
+            );
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              item(Icons.offline_pin_outlined, 'Simpan offline (MHTML)', 'Buka lagi tanpa internet',
+                  () => _saveOffline()),
+              item(Icons.bookmark_add_outlined, later ? 'Perbarui di Baca nanti' : 'Baca nanti',
+                  'Masuk daftar baca + salinan offline', () => _saveOffline(later: true)),
+              item(Icons.picture_as_pdf_outlined, 'Simpan sebagai PDF', 'Lewat dialog cetak Android', _savePdf),
+              item(Icons.image_outlined, 'Screenshot halaman penuh', 'Satu gambar PNG dari atas sampai bawah',
+                  _saveFullShot),
+              item(Icons.cloud_download_outlined, 'Daftar offline & Baca nanti', 'Buka halaman tersimpan',
+                  () => _openOffline(0)),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _saveOffline({bool later = false}) async {
+    if (!_canSavePage()) return;
+    final t = tab;
+    if (t.incognito) {
+      _snack('Tab privat tidak menyimpan halaman');
+      return;
+    }
+    if (!t.url.startsWith('http')) {
+      _snack('Hanya halaman web (http/https) yang bisa disimpan');
+      return;
+    }
+    SaveResult? r;
+    try {
+      r = await runWithProgress<SaveResult>(
+        context,
+        later ? 'Menambah ke Baca nanti' : 'Menyimpan halaman',
+        (st) async {
+          st.value = 'Membuat salinan offline…';
+          return OfflineStore.savePage(t, later: later);
+        },
+      );
+    } catch (_) {
+      r = null;
+    }
+    if (!mounted) return;
+    if (r == SaveResult.ok) {
+      _contentSnack(later ? 'Masuk Baca nanti (tersedia offline)' : 'Halaman disimpan offline',
+          label: 'Lihat', onTap: () => _openOffline(later ? 0 : 1));
+    } else if (r == SaveResult.noFile) {
+      _contentSnack('Masuk Baca nanti, tapi salinan offline gagal dibuat (butuh internet saat dibuka)');
+    } else {
+      _snack('Gagal menyimpan halaman');
+    }
+  }
+
+  void _openOffline(int initial) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => OfflinePage(
+          initialTab: initial,
+          onOpen: (target) {
+            if (tab.isHome) {
+              tab.open(target);
+            } else {
+              _newTab(url: target);
+            }
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _savePdf() async {
+    if (!_canSavePage()) return;
+    _snack('Di dialog cetak, pilih "Simpan sebagai PDF"');
+    final ok = await PageExport.printPdf(tab);
+    if (!ok) _snack('Gagal membuka dialog cetak');
+  }
+
+  Future<void> _saveFullShot() async {
+    if (!_canSavePage()) return;
+    final t = tab;
+    String? uri;
+    try {
+      uri = await runWithProgress<String?>(
+        context,
+        'Screenshot halaman penuh',
+        (st) => PageExport.saveFullShot(t, st),
+      );
+    } catch (_) {
+      uri = null;
+    }
+    if (!mounted) return;
+    final u = uri;
+    if (u == null) {
+      _snack('Gagal mengambil screenshot');
+      return;
+    }
+    _contentSnack('Screenshot tersimpan di Unduhan',
+        label: 'Buka', onTap: () => FileOut.open(u, 'image/png'));
+  }
+
+  Future<void> _openMedia() async {
+    if (!_canSavePage()) return;
+    final t = tab;
+    await showMediaSheet(
+      context,
+      tab: t,
+      onDownload: _download,
+      onPip: (m) => _pipFor(t, m),
+      onMessage: _snack,
+    );
+  }
+
+  Future<void> _pipFor(BrowserTab t, MediaItem m) async {
+    final wasFs = _fullscreen;
+    if (!wasFs) _toggleFullscreen();
+    final err = await MediaTools.enterPip(t, m, () {
+      if (!wasFs && _fullscreen && mounted) _toggleFullscreen();
+    });
+    if (err.isNotEmpty) {
+      _snack(err);
+      if (!wasFs && _fullscreen && mounted) _toggleFullscreen();
+    }
+  }
+
   // ---------- Menu ----------
   void _showMenu() {
     final t = tab;
@@ -1656,6 +1823,9 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
             if (inPage) t.reloadPage();
           }, active: Store.adBlock),
           _Act(Icons.chrome_reader_mode_outlined, 'Mode baca', _openReader, enabled: inPage),
+          _Act(Icons.save_alt_rounded, 'Simpan halaman', _saveSheet, enabled: inPage),
+          _Act(Icons.offline_pin_outlined, 'Offline', () => _openOffline(0)),
+          _Act(Icons.smart_display_outlined, 'Media', _openMedia, enabled: inPage),
           _Act(Icons.translate_rounded, translated ? 'Tampilkan asli' : 'Terjemahkan', _translate,
               enabled: inPage, active: translated),
           _Act(Icons.launch_rounded, 'Buka di app lain', () => _openExternal(t.url), enabled: inPage),

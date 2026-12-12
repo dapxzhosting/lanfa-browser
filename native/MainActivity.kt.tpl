@@ -5,13 +5,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.ContentValues
 import android.content.Context
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.util.Rational
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import android.webkit.URLUtil
@@ -23,6 +26,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterFragmentActivity() {
     private var pendingPick: MethodChannel.Result? = null
     private var doneId = 5000
+    private var mediaCh: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -147,6 +151,53 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
 
+        // ---- Pemutar media: picture-in-picture + putar di latar belakang ----
+        val media = MethodChannel(messenger, "lanfa/media")
+        mediaCh = media
+        MediaService.listener = { action -> runOnUiThread { media.invokeMethod("bgAction", action) } }
+        media.setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "pipSupported" -> result.success(
+                        Build.VERSION.SDK_INT >= 26 &&
+                            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+                    )
+                    "pip" -> {
+                        if (Build.VERSION.SDK_INT < 26) {
+                            result.success(false)
+                        } else {
+                            val w = call.argument<Int>("w") ?: 16
+                            val h = call.argument<Int>("h") ?: 9
+                            var ratio = w.toFloat() / (if (h <= 0) 9 else h).toFloat()
+                            if (ratio < 0.45f) ratio = 0.45f
+                            if (ratio > 2.3f) ratio = 2.3f
+                            val params = PictureInPictureParams.Builder()
+                                .setAspectRatio(Rational((ratio * 1000).toInt(), 1000))
+                                .build()
+                            result.success(enterPictureInPictureMode(params))
+                        }
+                    }
+                    "bgStart" -> {
+                        val i = Intent(this, MediaService::class.java)
+                        i.putExtra("title", call.argument<String>("title") ?: "Memutar media")
+                        try {
+                            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                        } catch (e: Exception) {
+                            // opsional; tanpa service audio mungkin berhenti di latar belakang
+                        }
+                        result.success(true)
+                    }
+                    "bgStop" -> {
+                        try { stopService(Intent(this, MediaService::class.java)) } catch (e: Exception) {}
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("ERR", e.message, null)
+            }
+        }
+
         // ---- Unduhan lama (DownloadManager), hanya untuk daftar lama ----
         MethodChannel(messenger, "lanfa/download")
             .setMethodCallHandler { call, result ->
@@ -218,6 +269,11 @@ class MainActivity : FlutterFragmentActivity() {
                     result.error("ERR", e.message, null)
                 }
             }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        mediaCh?.invokeMethod("pip", isInPictureInPictureMode)
     }
 
     @Suppress("DEPRECATION")
