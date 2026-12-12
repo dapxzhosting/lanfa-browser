@@ -105,3 +105,9 @@ Modul baru: `lib/offline.dart`, `lib/page_export.dart`, `lib/media_tools.dart`, 
 - **Pemutar media** (Menu → *Media*): daftar video/audio di halaman, kecepatan 0.5x–3x, picture-in-picture, putar di latar belakang (service + notifikasi), dan unduh (link langsung atau blob; HLS/MSE tidak didukung).
 - **Mode baca lanjut**: baca keras (`flutter_tts`, ID/EN, kecepatan, lompat paragraf), sorot teks lewat menu seleksi (tersimpan per artikel), ekspor artikel ke PDF. Kelas `ReaderPage` lama di `reader.dart` tidak diubah.
 - Baru: paket `flutter_tts`; `apply_native.sh` menambah service media, PiP, dan izin `FOREGROUND_SERVICE_MEDIA_PLAYBACK`. Jalankan ulang `bash setup.sh`.
+
+## Menu berkelompok & fitur pintar (v1.12.0)
+- **Menu dibagi per kategori** (chip di atas): Tab, Halaman, Simpan, Media, Pintar, Lainnya. Tinggi menu tetap, tidak lagi memenuhi layar. Ikon kaca pembesar membuka **pencarian menu**: ketik nama aksi, atau ketik alamat/kata pencarian untuk langsung membuka.
+- **Ringkas halaman** (`lib/smart.dart`): ringkasan ekstraktif di perangkat (Singkat/Sedang/Lengkap), kata kunci, waktu baca; tanpa internet dan tanpa AI eksternal, jadi kualitasnya heuristik.
+- **Ekstrak info**: email, nomor telepon (format Indonesia), dan tautan di halaman; ketuk untuk menyalin/membuka.
+- **Tab pintar**: tutup tab duplikat, tutup tab tidak aktif >30 menit, dan lepas memori tab di latar.

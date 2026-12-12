@@ -25,6 +25,7 @@ import 'offline.dart';
 import 'page_export.dart';
 import 'reader_plus.dart';
 import 'settings_page.dart';
+import 'smart.dart';
 import 'store.dart';
 import 'ui.dart';
 import 'widgets.dart';
@@ -1763,6 +1764,35 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     );
   }
 
+  /// Pilih video yang sedang diputar (atau yang pertama) dan langsung PiP.
+  Future<void> _quickPip() async {
+    if (!_canSavePage()) return;
+    final t = tab;
+    final l = (await MediaTools.scan(t)).where((e) => !e.isAudio).toList();
+    if (l.isEmpty) {
+      _snack('Tidak ada video di halaman ini');
+      return;
+    }
+    final m = l.firstWhere((e) => !e.paused, orElse: () => l.first);
+    await _pipFor(t, m);
+  }
+
+  /// Satu video: langsung unduh. Beberapa video: buka pemutar media untuk memilih.
+  Future<void> _quickVideoDl() async {
+    if (!_canSavePage()) return;
+    final l = await MediaTools.scan(tab);
+    if (!mounted) return;
+    if (l.isEmpty) {
+      _snack('Tidak ada video di halaman ini');
+      return;
+    }
+    if (l.length == 1 && l.first.isDirect) {
+      _download(DlRequest(l.first.src));
+    } else {
+      _openMedia();
+    }
+  }
+
   Future<void> _pipFor(BrowserTab t, MediaItem m) async {
     final wasFs = _fullscreen;
     if (!wasFs) _toggleFullscreen();
@@ -1773,6 +1803,193 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       _snack(err);
       if (!wasFs && _fullscreen && mounted) _toggleFullscreen();
     }
+  }
+
+  // ---------- Fitur pintar (v1.12) ----------
+  String _menuGroup = 'Tab';
+
+  Future<void> _summarize() async {
+    if (!_canSavePage()) return;
+    await showSummarySheet(context, tab);
+  }
+
+  Future<void> _extractInfo() async {
+    if (!_canSavePage()) return;
+    await showExtractSheet(context, tab, onOpen: (u) => _newTab(url: u));
+  }
+
+  String _normUrl(String u) {
+    var x = u.split('#').first;
+    if (x.endsWith('/')) x = x.substring(0, x.length - 1);
+    return x;
+  }
+
+  void _closeMany(List<int> idx) {
+    final l = List<int>.from(idx)..sort((a, b) => b.compareTo(a));
+    for (final i in l) {
+      if (i >= 0 && i < _tabs.length) _closeTab(i, undo: false);
+    }
+  }
+
+  void _smartTabs() {
+    final dup = <int>[];
+    final seen = <String>{};
+    for (var i = 0; i < _tabs.length; i++) {
+      final t = _tabs[i];
+      if (t.isHome || t.url.isEmpty) continue;
+      final k = '${t.incognito}|${_normUrl(t.url)}';
+      if (!seen.add(k) && i != _current) dup.add(i);
+    }
+    final now = DateTime.now();
+    final idle = <int>[];
+    for (var i = 0; i < _tabs.length; i++) {
+      final t = _tabs[i];
+      if (i == _current || t.isHome || dup.contains(i)) continue;
+      if (now.difference(t.lastUsed).inMinutes >= 30) idle.add(i);
+    }
+    final live = <int>[];
+    for (var i = 0; i < _tabs.length; i++) {
+      final t = _tabs[i];
+      if (i != _current && t.started && !t.discarded && !t.isHome && t.windowId == null && !t.incognito) {
+        live.add(i);
+      }
+    }
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) {
+        Widget row(IconData ic, String title, String sub, int n, VoidCallback f) => ListTile(
+              leading: Icon(ic),
+              title: Text(title),
+              subtitle: Text(sub),
+              enabled: n > 0,
+              trailing: Text('$n', style: const TextStyle(fontWeight: FontWeight.w700)),
+              onTap: n == 0
+                  ? null
+                  : () {
+                      Navigator.pop(ctx);
+                      f();
+                    },
+            );
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('Tab pintar • ${_tabs.length} tab terbuka',
+                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                ),
+              ),
+              row(Icons.content_copy_rounded, 'Tutup tab duplikat', 'Alamat yang sama dengan tab lain',
+                  dup.length, () {
+                _closeMany(dup);
+                _snack('${dup.length} tab duplikat ditutup');
+              }),
+              row(Icons.timer_off_outlined, 'Tutup tab lama', 'Tidak dibuka lebih dari 30 menit',
+                  idle.length, () {
+                _closeMany(idle);
+                _snack('${idle.length} tab lama ditutup');
+              }),
+              row(Icons.memory_rounded, 'Hemat memori', 'Lepas halaman tab di latar (dimuat ulang saat dibuka)',
+                  live.length, () {
+                for (final i in live) {
+                  if (i < _tabs.length) _tabs[i].discard();
+                }
+                setState(() {});
+                _snack('Memori ${live.length} tab dilepas');
+              }),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  /// Cari semua aksi menu dengan mengetik. Teks yang bukan nama menu bisa
+  /// langsung dibuka / dicari.
+  void _palette(Map<String, List<_Act>> groups) {
+    final all = <(String, _Act)>[
+      for (final e in groups.entries)
+        for (final a in e.value) (e.key, a),
+    ];
+    var q = '';
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) {
+          final ql = q.trim().toLowerCase();
+          final hits = ql.isEmpty
+              ? <(String, _Act)>[]
+              : all.where((e) => e.$2.label.toLowerCase().contains(ql) || e.$1.toLowerCase().contains(ql)).toList();
+          return Padding(
+            padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+            child: SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.7),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: TextField(
+                        autofocus: true,
+                        decoration: InputDecoration(
+                          prefixIcon: const Icon(Icons.search_rounded),
+                          hintText: 'Cari menu, atau ketik alamat / kata pencarian',
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                        ),
+                        onChanged: (v) => setS(() => q = v),
+                        onSubmitted: (v) {
+                          if (hits.isNotEmpty && hits.first.$2.enabled) {
+                            Navigator.pop(ctx);
+                            hits.first.$2.onTap();
+                          } else if (v.trim().isNotEmpty) {
+                            Navigator.pop(ctx);
+                            tab.open(v);
+                          }
+                        },
+                      ),
+                    ),
+                    Flexible(
+                      child: ListView(
+                        shrinkWrap: true,
+                        children: [
+                          for (final h in hits)
+                            ListTile(
+                              leading: Icon(h.$2.icon),
+                              title: Text(h.$2.label),
+                              subtitle: Text(h.$1),
+                              enabled: h.$2.enabled,
+                              onTap: () {
+                                Navigator.pop(ctx);
+                                h.$2.onTap();
+                              },
+                            ),
+                          if (q.trim().isNotEmpty)
+                            ListTile(
+                              leading: const Icon(Icons.public_rounded),
+                              title: Text(BrowserTab.isSearch(q) ? 'Cari "${q.trim()}"' : 'Buka ${q.trim()}'),
+                              onTap: () {
+                                Navigator.pop(ctx);
+                                tab.open(q);
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   // ---------- Menu ----------
@@ -1788,59 +2005,86 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       showDragHandle: true,
       isScrollControlled: true,
       builder: (ctx) {
-        final items = <_Act>[
-          _Act(Icons.add_box_outlined, 'Tab baru', () => _newTab()),
-          _Act(Icons.visibility_off_outlined, 'Tab privat', () => _newTab(incognito: true)),
-          _Act(Icons.restore_from_trash_outlined, 'Tab ditutup', _openClosed,
-              enabled: !ClosedTabs.isEmpty),
-          _Act(Icons.mic_none_rounded, 'Cari suara', _voice),
-          _Act(Icons.qr_code_scanner_rounded, 'Pindai QR', _qr),
-          _Act(Icons.info_outline_rounded, 'Info situs', _siteInfo, enabled: !tab.isHome),
-          _Act(Icons.key_outlined, 'Kata sandi', _openPasswords),
+        final groups = <String, List<_Act>>{
+          'Tab': [
+            _Act(Icons.add_box_outlined, 'Tab baru', () => _newTab()),
+            _Act(Icons.visibility_off_outlined, 'Tab privat', () => _newTab(incognito: true)),
+            _Act(Icons.restore_from_trash_outlined, 'Tab ditutup', _openClosed,
+                enabled: !ClosedTabs.isEmpty),
+            _Act(Icons.auto_awesome_rounded, 'Tab pintar', _smartTabs),
+            _Act(Icons.mic_none_rounded, 'Cari suara', _voice),
+            _Act(Icons.qr_code_scanner_rounded, 'Pindai QR', _qr),
+          ],
+          'Halaman': [
+            _Act(Icons.info_outline_rounded, 'Info situs', _siteInfo, enabled: inPage),
           _Act(marked ? Icons.star_rounded : Icons.star_border_rounded,
               marked ? 'Hapus bookmark' : 'Bookmark', () async {
             final added = await Store.toggleBookmark(t.title, t.url);
             _snack(added ? 'Bookmark ditambahkan' : 'Bookmark dihapus');
             if (mounted) setState(() {});
           }, active: marked, enabled: inPage),
-          _Act(Icons.bookmarks_outlined, 'Daftar bookmark', () => _showList('Bookmark', true)),
-          _Act(Icons.history_rounded, 'Riwayat', () => _showList('Riwayat', false)),
-          _Act(Icons.find_in_page_outlined, 'Cari di halaman', _openFind, enabled: inPage),
-          _Act(Icons.desktop_windows_outlined, 'Mode desktop', () => t.setDesktop(!t.desktop),
-              active: t.desktop),
-          _Act(Icons.share_outlined, 'Bagikan', () => Share.share(t.url), enabled: inPage),
-          _Act(Icons.link_rounded, 'Salin link', () {
-            Clipboard.setData(ClipboardData(text: t.url));
-            _snack('Link disalin');
-          }, enabled: inPage),
-          _Act(Icons.contrast, 'Web gelap', () {
-            Store.setWebDark(!Store.webDark);
-            if (inPage) t.reloadPage();
-          }, active: Store.webDark),
-          _Act(Icons.shield_outlined, 'Blokir iklan', () {
-            Store.setAdBlock(!Store.adBlock);
-            if (Store.adBlock) AdBlock.ensureLists();
-            if (inPage) t.reloadPage();
-          }, active: Store.adBlock),
-          _Act(Icons.chrome_reader_mode_outlined, 'Mode baca', _openReader, enabled: inPage),
-          _Act(Icons.save_alt_rounded, 'Simpan halaman', _saveSheet, enabled: inPage),
-          _Act(Icons.offline_pin_outlined, 'Offline', () => _openOffline(0)),
-          _Act(Icons.smart_display_outlined, 'Media', _openMedia, enabled: inPage),
-          _Act(Icons.translate_rounded, translated ? 'Tampilkan asli' : 'Terjemahkan', _translate,
-              enabled: inPage, active: translated),
-          _Act(Icons.launch_rounded, 'Buka di app lain', () => _openExternal(t.url), enabled: inPage),
-          _Act(Icons.fullscreen_rounded, 'Layar penuh', _toggleFullscreen),
-          _Act(Icons.download_rounded, 'Unduhan', _openDownloads),
-          _Act(Icons.extension_rounded, 'Ekstensi', _openExtensions),
-          _Act(Icons.bug_report_outlined, 'DevTools', _toggleDev, enabled: inPage, active: _devOpen),
-          _Act(Icons.settings_outlined, 'Pengaturan', _openSettings),
-        ];
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+            _Act(Icons.find_in_page_outlined, 'Cari di halaman', _openFind, enabled: inPage),
+            _Act(Icons.desktop_windows_outlined, 'Mode desktop', () => t.setDesktop(!t.desktop),
+                active: t.desktop),
+            _Act(Icons.contrast, 'Web gelap', () {
+              Store.setWebDark(!Store.webDark);
+              if (inPage) t.reloadPage();
+            }, active: Store.webDark),
+            _Act(Icons.shield_outlined, 'Blokir iklan', () {
+              Store.setAdBlock(!Store.adBlock);
+              if (Store.adBlock) AdBlock.ensureLists();
+              if (inPage) t.reloadPage();
+            }, active: Store.adBlock),
+            _Act(Icons.translate_rounded, translated ? 'Tampilkan asli' : 'Terjemahkan', _translate,
+                enabled: inPage, active: translated),
+            _Act(Icons.fullscreen_rounded, 'Layar penuh', _toggleFullscreen),
+            _Act(Icons.share_outlined, 'Bagikan', () => Share.share(t.url), enabled: inPage),
+            _Act(Icons.link_rounded, 'Salin link', () {
+              Clipboard.setData(ClipboardData(text: t.url));
+              _snack('Link disalin');
+            }, enabled: inPage),
+            _Act(Icons.launch_rounded, 'Buka di app lain', () => _openExternal(t.url), enabled: inPage),
+          ],
+          'Simpan': [
+            _Act(Icons.chrome_reader_mode_outlined, 'Mode baca', _openReader, enabled: inPage),
+            _Act(Icons.offline_pin_outlined, 'Simpan offline', () => _saveOffline(), enabled: inPage),
+            _Act(Icons.bookmark_add_outlined, 'Baca nanti', () => _saveOffline(later: true),
+                enabled: inPage, active: inPage && OfflineStore.isLater(t.url)),
+            _Act(Icons.cloud_download_outlined, 'Daftar offline', () => _openOffline(0)),
+            _Act(Icons.picture_as_pdf_outlined, 'Simpan PDF', _savePdf, enabled: inPage),
+            _Act(Icons.image_outlined, 'Screenshot penuh', _saveFullShot, enabled: inPage),
+          ],
+          'Media': [
+            _Act(Icons.smart_display_outlined, 'Pemutar media', _openMedia, enabled: inPage),
+            _Act(Icons.picture_in_picture_alt_rounded, 'PiP video', _quickPip, enabled: inPage),
+            _Act(Icons.video_file_outlined, 'Unduh video', _quickVideoDl, enabled: inPage),
+          ],
+          'Pintar': [
+            _Act(Icons.summarize_outlined, 'Ringkas halaman', _summarize, enabled: inPage),
+            _Act(Icons.travel_explore_rounded, 'Ekstrak info', _extractInfo, enabled: inPage),
+            _Act(Icons.auto_awesome_rounded, 'Tab pintar', _smartTabs),
+          ],
+          'Lainnya': [
+            _Act(Icons.key_outlined, 'Kata sandi', _openPasswords),
+            _Act(Icons.bookmarks_outlined, 'Daftar bookmark', () => _showList('Bookmark', true)),
+            _Act(Icons.history_rounded, 'Riwayat', () => _showList('Riwayat', false)),
+            _Act(Icons.download_rounded, 'Unduhan', _openDownloads),
+            _Act(Icons.extension_rounded, 'Ekstensi', _openExtensions),
+            _Act(Icons.bug_report_outlined, 'DevTools', _toggleDev, enabled: inPage, active: _devOpen),
+            _Act(Icons.settings_outlined, 'Pengaturan', _openSettings),
+          ],
+        };
+        return StatefulBuilder(
+          builder: (ctx, setM) {
+            final keys = groups.keys.toList();
+            if (!groups.containsKey(_menuGroup)) _menuGroup = keys.first;
+            final cur = groups[_menuGroup]!;
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                 if (exts.isNotEmpty) ...[
                   SizedBox(
                     height: 70,
@@ -1883,27 +2127,60 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                   ),
                   const Divider(height: 8),
                 ],
-                Flexible(
-                  child: GridView.count(
-                    crossAxisCount: 4,
-                    shrinkWrap: true,
-                    childAspectRatio: .8,
-                    mainAxisSpacing: 8,
-                    children: [
-                      for (final a in items)
-                        _MenuTile(
-                          a,
-                          onTap: () {
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                for (final k in keys)
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 8),
+                                    child: ChoiceChip(
+                                      label: Text(k),
+                                      selected: k == _menuGroup,
+                                      onSelected: (_) => setM(() => _menuGroup = k),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Cari menu',
+                          icon: const Icon(Icons.search_rounded),
+                          onPressed: () {
                             Navigator.pop(ctx);
-                            a.onTap();
+                            _palette(groups);
                           },
                         ),
-                    ],
-                  ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: 330,
+                      child: GridView.count(
+                        crossAxisCount: 4,
+                        childAspectRatio: .8,
+                        mainAxisSpacing: 8,
+                        children: [
+                          for (final a in cur)
+                            _MenuTile(
+                              a,
+                              onTap: () {
+                                Navigator.pop(ctx);
+                                a.onTap();
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         );
       },
     );
