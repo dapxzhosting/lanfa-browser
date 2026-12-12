@@ -352,7 +352,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
 
   // ---------- Browsing harian: tab ditutup, grup, gestur, suara/QR ----------
   // ---------- Privasi & keamanan ----------
-  PwPending? _pend;
+  PwPending? _pwPend;
   PwSaveOffer? _saveOffer;
   PwFillOffer? _fillOffer;
 
@@ -399,21 +399,21 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     final user = (m['u'] ?? '').toString();
     final pass = (m['p'] ?? '').toString();
     if (pass.isEmpty || pass.length > 256 || user.length > 256) return;
-    _pend = PwPending(t, host, user, pass);
+    _pwPend = PwPending(t, host, user, pass);
     Future.delayed(const Duration(milliseconds: 2500), () => _checkPending(t));
   }
 
   Future<void> _checkPending(BrowserTab t) async {
-    final p = _pend;
+    final p = _pwPend;
     if (p == null || !identical(p.tab, t) || !mounted) return;
     if (DateTime.now().difference(p.at).inSeconds > 25) {
-      _pend = null;
+      _pwPend = null;
       return;
     }
     // Form login masih tampil = kemungkinan gagal / belum selesai: tunggu halaman berikutnya.
     if (await t.hasPasswordField()) return;
-    if (!identical(_pend, p) || !mounted) return;
-    _pend = null;
+    if (!identical(_pwPend, p) || !mounted) return;
+    _pwPend = null;
     if (hostOf(t.url).isEmpty || await PasswordStore.isNever(p.host)) return;
     final r = await PasswordStore.compare(p.host, p.user, p.pass);
     if (r == PwCompare.same || !mounted) return;
