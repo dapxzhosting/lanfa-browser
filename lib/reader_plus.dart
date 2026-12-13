@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:share_plus/share_plus.dart';
 import 'reader.dart';
 import 'store.dart';
 
@@ -120,6 +121,9 @@ class _ReaderPlusPageState extends State<ReaderPlusPage> {
   late String _lang = _guessLang();
   static const _speeds = <double>[0.75, 1.0, 1.25, 1.5, 2.0];
 
+  int _scrollY = 0;
+  String get _posKey => 'rp_${_hash(widget.url.split('#').first)}';
+
   // Sorotan
   List<_Hl> _hl = [];
   String get _hlKey => 'hl_${_hash(widget.url.split('#').first)}';
@@ -134,6 +138,7 @@ class _ReaderPlusPageState extends State<ReaderPlusPage> {
   @override
   void dispose() {
     _gen++;
+    if (_scrollY > 40) Store.putRaw(_posKey, '$_scrollY');
     try {
       _tts.stop();
     } catch (_) {}
@@ -238,6 +243,19 @@ a{text-decoration:none}
     _hl.removeWhere((e) => e.id == id);
     await _saveHl();
     if (mounted) setState(() {});
+  }
+
+  void _exportHl() {
+    if (_hl.isEmpty) {
+      _snack('Belum ada sorotan');
+      return;
+    }
+    final a = widget.article;
+    final b = StringBuffer('# ${a.title}\n\nSumber: ${widget.url}\n\n');
+    for (final h in _hl) {
+      b.writeln('> ${h.t}\n');
+    }
+    Share.share(b.toString(), subject: a.title);
   }
 
   Future<void> _clearHl() async {
@@ -707,10 +725,12 @@ a{text-decoration:none}
               if (v == 'pdf') _exportPdf();
               if (v == 'hl') _hlSheet();
               if (v == 'clr') _clearHl();
+              if (v == 'md') _exportHl();
             },
             itemBuilder: (_) => [
               const PopupMenuItem(value: 'pdf', child: Text('Ekspor ke PDF')),
               PopupMenuItem(value: 'hl', child: Text('Daftar sorotan (${_hl.length})')),
+              if (_hl.isNotEmpty) const PopupMenuItem(value: 'md', child: Text('Ekspor sorotan (Markdown)')),
               if (_hl.isNotEmpty) const PopupMenuItem(value: 'clr', child: Text('Hapus semua sorotan')),
             ],
           ),
@@ -755,11 +775,19 @@ a{text-decoration:none}
             },
           );
         },
+        onScrollChanged: (c, x, y) {
+          _scrollY = y;
+        },
         onLoadStop: (c, u) async {
           _loaded = true;
           if (_hl.isNotEmpty) {
             await c.evaluateJavascript(
                 source: 'lxApply(${jsonEncode(_hl.map((e) => e.toJson()).toList())})');
+          }
+          final saved = int.tryParse(Store.getRaw(_posKey) ?? '') ?? 0;
+          if (saved > 40) {
+            await Future.delayed(const Duration(milliseconds: 250));
+            await c.scrollTo(x: 0, y: saved);
           }
         },
         shouldOverrideUrlLoading: (c, a) async {

@@ -214,6 +214,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
   }
 
   String _pretty(String url) {
+    if (url.startsWith('file:')) return 'Salinan offline (MHTML)';
     final u = Uri.tryParse(url);
     if (u == null || u.host.isEmpty) return url;
     return hostOf(url);
@@ -781,6 +782,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
   void _onLoaded(BrowserTab t) {
     if (!mounted) return;
     _checkPending(t);
+    _suggestReader(t);
     Future.delayed(const Duration(milliseconds: 800), () {
       if (mounted && identical(t, tab)) t.capture();
     });
@@ -1805,6 +1807,35 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     }
   }
 
+  // Saran Mode baca otomatis (v1.13)
+  final Set<String> _hinted = {};
+  bool get _hintOn => Store.getRaw('hint_reader') != '0';
+
+  void _toggleHint() {
+    final on = !_hintOn;
+    Store.putRaw('hint_reader', on ? '1' : '0');
+    _snack(on ? 'Saran Mode baca dinyalakan' : 'Saran Mode baca dimatikan');
+  }
+
+  Future<void> _suggestReader(BrowserTab t) async {
+    if (!_hintOn || !t.url.startsWith('http') || t.incognito) return;
+    final key = _normUrl(t.url);
+    if (_hinted.contains(key)) return;
+    await Future.delayed(const Duration(milliseconds: 1500));
+    if (!mounted || !identical(t, tab) || _hinted.contains(key)) return;
+    final r = await t.evalString(
+        '(function(){var p=document.querySelectorAll("p"),n=0;for(var i=0;i<p.length;i++){n+=(p[i].textContent||"").trim().length;}'
+        'return (document.querySelector("article")?1:0)+"|"+n;})()');
+    final parts = r.split('|');
+    if (parts.length != 2) return;
+    final hasArticle = parts[0] == '1';
+    final n = int.tryParse(parts[1]) ?? 0;
+    if (n >= 2500 || (hasArticle && n >= 1200)) {
+      _hinted.add(key);
+      _contentSnack('Ini terlihat seperti artikel panjang', label: 'Mode baca', onTap: _openReader);
+    }
+  }
+
   // ---------- Fitur pintar (v1.12) ----------
   String _menuGroup = 'Tab';
 
@@ -2063,6 +2094,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
             _Act(Icons.summarize_outlined, 'Ringkas halaman', _summarize, enabled: inPage),
             _Act(Icons.travel_explore_rounded, 'Ekstrak info', _extractInfo, enabled: inPage),
             _Act(Icons.auto_awesome_rounded, 'Tab pintar', _smartTabs),
+            _Act(Icons.lightbulb_outline_rounded, 'Saran baca', _toggleHint, active: _hintOn),
           ],
           'Lainnya': [
             _Act(Icons.key_outlined, 'Kata sandi', _openPasswords),

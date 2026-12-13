@@ -207,6 +207,7 @@ class OfflinePage extends StatefulWidget {
 }
 
 class _OfflinePageState extends State<OfflinePage> {
+  String _q = '';
   void _snack(String m) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -286,7 +287,11 @@ class _OfflinePageState extends State<OfflinePage> {
     );
   }
 
-  Widget _list(List<OfflineItem> l, String empty) {
+  Widget _list(List<OfflineItem> all, String empty) {
+    final ql = _q.trim().toLowerCase();
+    final l = ql.isEmpty
+        ? all
+        : all.where((e) => e.title.toLowerCase().contains(ql) || e.url.toLowerCase().contains(ql)).toList();
     if (l.isEmpty) {
       return Center(
         child: Padding(
@@ -337,9 +342,25 @@ class _OfflinePageState extends State<OfflinePage> {
                 Tab(text: 'Offline (${off.length})'),
               ]),
             ),
-            body: TabBarView(children: [
-              _list(later, 'Belum ada halaman di Baca nanti.\nMenu → Simpan halaman → Baca nanti.'),
-              _list(off, 'Belum ada halaman yang disimpan offline.\nMenu → Simpan halaman → Simpan offline.'),
+            body: Column(children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                child: TextField(
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    hintText: 'Cari judul atau alamat',
+                    isDense: true,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onChanged: (v) => setState(() => _q = v),
+                ),
+              ),
+              Expanded(
+                child: TabBarView(children: [
+                  _list(later, 'Belum ada halaman di Baca nanti.\nMenu → Simpan → Baca nanti.'),
+                  _list(off, 'Belum ada halaman yang disimpan offline.\nMenu → Simpan → Simpan offline.'),
+                ]),
+              ),
             ]),
             bottomNavigationBar: off.isEmpty
                 ? null

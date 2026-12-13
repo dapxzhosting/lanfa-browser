@@ -111,3 +111,8 @@ Modul baru: `lib/offline.dart`, `lib/page_export.dart`, `lib/media_tools.dart`, 
 - **Ringkas halaman** (`lib/smart.dart`): ringkasan ekstraktif di perangkat (Singkat/Sedang/Lengkap), kata kunci, waktu baca; tanpa internet dan tanpa AI eksternal, jadi kualitasnya heuristik.
 - **Ekstrak info**: email, nomor telepon (format Indonesia), dan tautan di halaman; ketuk untuk menyalin/membuka.
 - **Tab pintar**: tutup tab duplikat, tutup tab tidak aktif >30 menit, dan lepas memori tab di latar.
+
+## v1.13.0
+- Saran Mode baca otomatis untuk artikel panjang (bisa dimatikan: Menu → Pintar → Saran baca).
+- Daftar offline: kolom pencarian. Bilah alamat menampilkan "Salinan offline (MHTML)" untuk file offline.
+- Mode baca: melanjutkan dari posisi baca terakhir per artikel, ekspor sorotan ke Markdown (bagikan).
