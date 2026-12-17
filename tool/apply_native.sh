@@ -99,13 +99,21 @@ for g in ("android/app/build.gradle.kts", "android/app/build.gradle"):
     if not os.path.isfile(g):
         continue
     s = open(g).read()
-    if "LANFA_SIGNING" in s:
-        print("Signing sudah dipasang di", g)
-        continue
     kts = g.endswith(".kts")
+    if "LANFA_SIGNING" in s:
+        # Perbaiki patch lama yang memakai java.util.Properties() (gagal di Kotlin DSL).
+        if kts and "java.util.Properties()" in s:
+            s = s.replace("java.util.Properties()", "Properties()")
+            if not s.lstrip().startswith("import java.util.Properties"):
+                s = "import java.util.Properties\n" + s
+            open(g, "w").write(s)
+            print("Signing diperbaiki di", g)
+        else:
+            print("Signing sudah dipasang di", g)
+        continue
     if kts:
         pre = '''// LANFA_SIGNING
-val keystoreProps = java.util.Properties().apply {
+val keystoreProps = Properties().apply {
     val f = rootProject.file("key.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
@@ -144,6 +152,8 @@ if (keystoreFile.exists()) { keystoreFile.withInputStream { keystoreProps.load(i
 '''
         s = re.sub(r'signingConfig\s+signingConfigs\.debug',
                    'signingConfig keystoreProps.containsKey("storeFile") ? signingConfigs.release : signingConfigs.debug', s)
+    if kts and not s.lstrip().startswith("import java.util.Properties"):
+        s = "import java.util.Properties\n" + s
     m = re.search(r'^android\s*\{', s, re.M)
     if not m:
         print("Blok android { tidak ditemukan di", g, "- signing dilewati")
