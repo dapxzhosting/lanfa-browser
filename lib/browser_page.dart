@@ -1807,7 +1807,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     }
   }
 
-  // Saran Mode baca otomatis (v1.13)
+  // Saran Mode baca otomatis (v1.0)
   final Set<String> _hinted = {};
   bool get _hintOn => Store.getRaw('hint_reader') != '0';
 
