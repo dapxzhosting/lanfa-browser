@@ -32,6 +32,7 @@ import 'widgets.dart';
 import 'log.dart';
 import 'extras.dart';
 import 'error_page.dart';
+import 'secure_dns.dart';
 
 const _incognitoBg = Color(0xFF120C18);
 const _maxLiveTabs = 6;
@@ -1169,6 +1170,15 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
               onRetry: t.reloadPage,
               onHome: _goHome,
               onSearch: (q) => t.open(Store.engineUrl + Uri.encodeQueryComponent(q)),
+              onRetrySecureDns: () async {
+                final ok = await SecureDns.setEnabled(true);
+                if (!mounted) return;
+                if (ok) {
+                  t.reloadPage();
+                } else {
+                  _snack('DNS aman tidak bisa diaktifkan di perangkat ini');
+                }
+              },
             ),
           ),
         if (t.warn != null)

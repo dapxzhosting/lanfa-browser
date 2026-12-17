@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'secure_dns.dart';
 import 'store.dart';
 
 enum NetErrorKind {
@@ -204,6 +205,7 @@ class ErrorPage extends StatefulWidget {
   final VoidCallback onRetry;
   final VoidCallback onHome;
   final ValueChanged<String> onSearch;
+  final VoidCallback? onRetrySecureDns;
 
   const ErrorPage({
     super.key,
@@ -212,6 +214,7 @@ class ErrorPage extends StatefulWidget {
     required this.onRetry,
     required this.onHome,
     required this.onSearch,
+    this.onRetrySecureDns,
   });
 
   @override
@@ -360,6 +363,30 @@ class _ErrorPageState extends State<ErrorPage> {
                       label: const Text('Coba lagi'),
                     ),
                   ),
+                  if (siteSpecific &&
+                      !SecureDns.active &&
+                      widget.onRetrySecureDns != null &&
+                      (kind == NetErrorKind.dns || kind == NetErrorKind.reset ||
+                          kind == NetErrorKind.unreachable)) ...[
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.tonalIcon(
+                        onPressed: widget.onRetrySecureDns,
+                        icon: const Icon(Icons.dns_outlined),
+                        label: const Text('Coba dengan DNS aman'),
+                      ),
+                    ),
+                  ],
+                  if (siteSpecific && SecureDns.active) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      'DNS aman sudah aktif tetapi situs tetap gagal. Kemungkinan pembatasannya di tingkat '
+                      'lain (bukan DNS), jadi pengaturan aplikasi tidak bisa mengatasinya.',
+                      textAlign: TextAlign.center,
+                      style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant, height: 1.4),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   Row(
                     children: [

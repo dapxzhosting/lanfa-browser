@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'extras.dart';
+import 'secure_dns.dart';
 import 'store.dart';
 import 'log.dart';
 
@@ -120,6 +121,24 @@ class ExtraSettings {
         value: ExtraPrefs.cookieShield,
         onChanged: (v) {
           ExtraPrefs.setCookieShield(v);
+          refresh();
+        },
+      ),
+      SwitchListTile(
+        secondary: const Icon(Icons.dns_outlined),
+        title: const Text('DNS aman (DoH)'),
+        subtitle: const Text(
+            'Nama situs diterjemahkan lewat Cloudflare/Google terenkripsi, bukan DNS jaringan. '
+            'Membantu bila DNS jaringan menolak situs; tidak membantu bila dibatasi di tingkat lain'),
+        value: SecureDns.enabled,
+        onChanged: (v) async {
+          final ok = await SecureDns.setEnabled(v);
+          if (!ok && context.mounted) {
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(const SnackBar(
+                  content: Text('DNS aman tidak bisa diaktifkan di perangkat ini')));
+          }
           refresh();
         },
       ),

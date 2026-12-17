@@ -7,11 +7,17 @@ import 'security_store.dart';
 import 'store.dart';
 import 'theme.dart';
 import 'log.dart';
+import 'secure_dns.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Store.init();
   await ChromeExtStore.init();
+  try {
+    await SecureDns.init();
+  } catch (e, st) {
+    logErr(e, st);
+  }
   await AdBlock.init();
   await SecGuard.init();
   try {
