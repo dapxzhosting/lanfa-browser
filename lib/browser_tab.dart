@@ -9,6 +9,7 @@ import 'adblock.dart';
 import 'chrome_ext.dart';
 import 'daily_prefs.dart';
 import 'extensions.dart' hide UserScript;
+import 'extras.dart';
 import 'lx_js.dart';
 import 'security_store.dart';
 import 'store.dart';
@@ -108,6 +109,7 @@ class BrowserTab {
 
   // Privasi & keamanan
   SecWarn? warn; // halaman peringatan (situs berbahaya / sertifikat / HTTP)
+  int popupsBlocked = 0; // pop-up yang diblokir di halaman ini
   int trackers = 0; // domain pelacak/iklan terdeteksi di halaman ini
   List<String> trackerHosts = [];
   int _trkCounted = 0;
@@ -253,6 +255,8 @@ class BrowserTab {
         UserScript(source: hookJs, injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START),
         UserScript(source: kStatJs, injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START),
         UserScript(source: kPwJs, injectionTime: UserScriptInjectionTime.AT_DOCUMENT_END),
+        if (ExtraPrefs.cookieShield)
+          UserScript(source: CookieShield.js, injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START),
       ]),
       onWebViewCreated: (c) {
         ctrl = c;
@@ -281,6 +285,7 @@ class BrowserTab {
       onLoadStart: (c, u) {
         url = u?.toString() ?? url;
         warn = null;
+        popupsBlocked = 0;
         trackers = 0;
         trackerHosts = [];
         _trkCounted = 0;
@@ -383,6 +388,24 @@ class BrowserTab {
           return NavigationActionPolicy.CANCEL;
         }
         if (a.isForMainFrame && guardNavigation(uri.toString())) return NavigationActionPolicy.CANCEL;
+        // Tautan ke situs yang punya aplikasi (YouTube, Instagram, dll.)
+        if (a.isForMainFrame && a.hasGesture == true && ExtraPrefs.appLink != 'off') {
+          final app = AppLinks.match(uri.host);
+          if (app != null &&
+              hostOf(url) != hostOf(uri.toString()) &&
+              !AppLinks.declined.contains(uri.host)) {
+            var go = ExtraPrefs.appLink == 'always';
+            if (!go) {
+              go = await (onExternal?.call(uri.toString()) ?? Future<bool>.value(false));
+              if (!go) AppLinks.declined.add(uri.host);
+            }
+            if (go) {
+              final opened = await launchUrl(uri, mode: LaunchMode.externalNonBrowserApplication)
+                  .catchError((_) => false);
+              if (opened) return NavigationActionPolicy.CANCEL;
+            }
+          }
+        }
         if (Store.adBlock && AdBlock.isBlockedHost(uri.host)) return NavigationActionPolicy.CANCEL;
         return NavigationActionPolicy.ALLOW;
       },
@@ -397,6 +420,14 @@ class BrowserTab {
       // window.open / target=_blank / popup login (Firebase, Google) -> tab baru
       // dengan hubungan opener yang benar.
       onCreateWindow: (c, a) async {
+        if (PopupGuard.shouldBlock(url, a.hasGesture)) {
+          popupsBlocked++;
+          if (popupsBlocked == 1 || popupsBlocked % 10 == 0) {
+            onMessage?.call('Pop-up diblokir ($popupsBlocked). Buka menu untuk mengizinkan.');
+          }
+          onChanged();
+          return false;
+        }
         final child = onPopup?.call(a.windowId, a.request.url?.toString());
         return child != null;
       },
@@ -507,6 +538,7 @@ class BrowserTab {
 
   Future<void> _afterLoad() async {
     _httpsUpgradedTo = null;
+    if (ExtraPrefs.cookieShield) unawaited(runScript(CookieShield.js));
     unawaited(_applySite());
     unawaited(collectTrackers());
     Future.delayed(const Duration(milliseconds: 2500), collectTrackers);

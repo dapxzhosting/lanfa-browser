@@ -1,8 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lanfa_browser/adblock.dart';
+import 'package:lanfa_browser/extras.dart';
 import 'package:lanfa_browser/smart.dart';
 
 void main() {
+  extrasTests();
   group('parseFilterText', () {
     test('aturan jaringan || menjadi host terblokir', () {
       final r = parseFilterText('||ads.example.com^');
@@ -50,6 +52,45 @@ void main() {
       final s = Summarizer.build('kata ' * 400);
       expect(s.words, 400);
       expect(s.minutes, 2);
+    });
+  });
+}
+
+// ---- Fitur tambahan ----
+void extrasTests() {
+  group('AppLinks', () {
+    test('mengenali situs aplikasi dan subdomain', () {
+      expect(AppLinks.match('www.youtube.com'), 'YouTube');
+      expect(AppLinks.match('m.instagram.com'), 'Instagram');
+      expect(AppLinks.match('youtu.be'), 'YouTube');
+    });
+    test('situs biasa dan WhatsApp Web tidak dialihkan', () {
+      expect(AppLinks.match('example.com'), isNull);
+      expect(AppLinks.match('web.whatsapp.com'), isNull);
+      expect(AppLinks.match('notyoutube.com'), isNull);
+    });
+  });
+
+  group('SpeedDial.normalize', () {
+    test('menambah https bila tanpa skema', () {
+      expect(SpeedDial.normalize('contoh.com'), 'https://contoh.com');
+      expect(SpeedDial.normalize(' http://a.b '), 'http://a.b');
+      expect(SpeedDial.normalize('  '), '');
+    });
+  });
+
+  group('Backup.parse', () {
+    test('menolak teks yang bukan cadangan Lanfa', () {
+      expect(Backup.parse('bukan json'), isNull);
+      expect(Backup.parse('{"app":"lain"}'), isNull);
+    });
+    test('menerima cadangan Lanfa dan menghitung isinya', () {
+      final m = Backup.parse(
+          '{"app":"lanfa-browser","version":1,"bookmarks":[{"t":"A","u":"https://a.com","d":1}],"prefs":{"x":1}}');
+      expect(m, isNotNull);
+      expect(Backup.countBookmarks(m!), 1);
+      expect(Backup.countHistory(m), 0);
+      expect(Backup.countPrefs(m), 1);
     });
   });
 }

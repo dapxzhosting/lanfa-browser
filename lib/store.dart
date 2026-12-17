@@ -167,6 +167,64 @@ class Store {
     return _p.remove('history');
   }
 
+  // ---- Cadangan & pemulihan ----
+  /// Semua preferensi mentah (untuk berkas cadangan). Nilai dipertahankan
+  /// dengan tipe aslinya (String, bool, int, double, List<String>).
+  static Map<String, Object> dumpPrefs() {
+    final out = <String, Object>{};
+    for (final k in _p.getKeys()) {
+      final v = _p.get(k);
+      if (v == null) continue;
+      if (v is List) {
+        out[k] = v.map((e) => '$e').toList();
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+
+  /// Menulis preferensi hasil cadangan, lalu memuat ulang cache dalam memori.
+  static Future<void> restorePrefs(Map<String, dynamic> m) async {
+    for (final e in m.entries) {
+      final v = e.value;
+      if (v is String) {
+        await _p.setString(e.key, v);
+      } else if (v is bool) {
+        await _p.setBool(e.key, v);
+      } else if (v is int) {
+        await _p.setInt(e.key, v);
+      } else if (v is double) {
+        await _p.setDouble(e.key, v);
+      } else if (v is List) {
+        await _p.setStringList(e.key, v.map((x) => '$x').toList());
+      }
+    }
+    _bm = null;
+    _hist = null;
+    final i = (_p.getInt('theme') ?? 0).clamp(0, 2).toInt();
+    themeMode.value = ThemeMode.values[i];
+  }
+
+  /// Menggabungkan bookmark/riwayat dari cadangan (tanpa duplikat URL).
+  /// Mengembalikan jumlah entri baru.
+  static Future<int> importEntries(List<Entry> items, {required bool bookmark}) async {
+    final l = bookmark ? bookmarks : history;
+    final seen = l.map((e) => e.url).toSet();
+    var n = 0;
+    for (final e in items) {
+      if (e.url.isEmpty || !seen.add(e.url)) continue;
+      l.add(e);
+      n++;
+    }
+    if (!bookmark) {
+      l.sort((a, b) => b.time.compareTo(a.time));
+      if (l.length > 300) l.removeRange(300, l.length);
+    }
+    await _save(bookmark ? 'bookmarks' : 'history', l);
+    return n;
+  }
+
   /// Situs paling sering dikunjungi (untuk akses cepat di beranda).
   static List<Site> topSites([int max = 8]) {
     final counts = <String, int>{};

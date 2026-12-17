@@ -30,6 +30,7 @@ import 'store.dart';
 import 'ui.dart';
 import 'widgets.dart';
 import 'log.dart';
+import 'extras.dart';
 
 const _incognitoBg = Color(0xFF120C18);
 const _maxLiveTabs = 6;
@@ -166,6 +167,18 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       }
       TabGroups.restoreAssignments(_tabs);
       _current = Store.savedIndex.clamp(0, _tabs.length - 1).toInt();
+      final stale = TabMemory.restoreAndFindStale(_tabs, _current);
+      if (stale.isNotEmpty) {
+        final cur = _tabs[_current];
+        for (final i in stale.reversed) {
+          _tabs.removeAt(i);
+        }
+        _current = _tabs.indexOf(cur);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _snack('${stale.length} tab tidak aktif ditutup otomatis');
+          _persist();
+        });
+      }
       tab.ensureLoaded();
       _syncAddr();
     }
@@ -261,6 +274,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     if (idx < 0) idx = 0;
     Store.saveTabs(list.map((t) => t.isHome ? '' : t.url).toList(), idx);
     TabGroups.saveAssignments(list);
+    TabMemory.save(list);
   }
 
   void _snack(String m) {
@@ -1477,6 +1491,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     await tab.capture();
     if (!mounted) return;
     int? filter; // grup yang sedang disaring (null = semua)
+    var q = ''; // kata pencarian tab
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1484,9 +1499,14 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) {
           if (filter != null && TabGroups.byId(filter) == null) filter = null;
+          final qq = q.trim().toLowerCase();
           final shown = [
             for (var k = 0; k < _tabs.length; k++)
-              if (filter == null || TabGroups.of(_tabs[k]) == filter) k,
+              if ((filter == null || TabGroups.of(_tabs[k]) == filter) &&
+                  (qq.isEmpty ||
+                      _tabs[k].title.toLowerCase().contains(qq) ||
+                      _tabs[k].url.toLowerCase().contains(qq)))
+                k,
           ];
           return SizedBox(
             height: MediaQuery.of(ctx).size.height * .8,
@@ -1542,6 +1562,19 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
+                if (_tabs.length >= 4)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: TextField(
+                      onChanged: (v) => setSheet(() => q = v),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: 'Cari tab…',
+                        prefixIcon: const Icon(Icons.search_rounded),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(24)),
+                      ),
+                    ),
+                  ),
                 GroupChips(
                   tabs: _tabs,
                   selected: filter,
@@ -1587,7 +1620,14 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                     itemCount: shown.length,
                     itemBuilder: (_, j) {
                       final i = shown[j];
-                      return _TabCard(
+                      return Dismissible(
+                        key: ObjectKey(_tabs[i]),
+                        direction: DismissDirection.horizontal,
+                        onDismissed: (_) {
+                          _closeTab(i, undo: false);
+                          setSheet(() {});
+                        },
+                        child: _TabCard(
                         tab: _tabs[i],
                         selected: i == _current,
                         groupColor: TabGroups.groupOf(_tabs[i])?.c,
@@ -1604,6 +1644,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                           _closeTab(i, undo: false);
                           setSheet(() {});
                         },
+                        ),
                       );
                     },
                   ),
@@ -2049,6 +2090,11 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
           ],
           'Halaman': [
             _Act(Icons.info_outline_rounded, 'Info situs', _siteInfo, enabled: inPage),
+            _Act(Icons.block_rounded, 'Izinkan pop-up', () {
+              PopupGuard.allowHost(t.host);
+              t.popupsBlocked = 0;
+              _snack('Pop-up diizinkan untuk ${t.host}');
+            }, enabled: inPage && t.popupsBlocked > 0),
           _Act(marked ? Icons.star_rounded : Icons.star_border_rounded,
               marked ? 'Hapus bookmark' : 'Bookmark', () async {
             final added = await Store.toggleBookmark(t.title, t.url);

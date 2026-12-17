@@ -2,6 +2,8 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'logo.dart';
 import 'store.dart';
+import 'extras.dart';
+import 'extras_ui.dart';
 
 /// Ikon situs (favicon): ikon dari halaman -> Google -> DuckDuckGo -> /favicon.ico -> huruf.
 class Favicon extends StatelessWidget {
@@ -79,7 +81,7 @@ String _label(String host) {
   return s.isEmpty ? host : s[0].toUpperCase() + s.substring(1);
 }
 
-class HomeView extends StatelessWidget {
+class HomeView extends StatefulWidget {
   final bool incognito;
   final ValueChanged<String> onOpen;
   final VoidCallback onSearchTap;
@@ -89,6 +91,15 @@ class HomeView extends StatelessWidget {
     required this.onOpen,
     required this.onSearchTap,
   });
+
+  @override
+  State<HomeView> createState() => _HomeViewState();
+}
+
+class _HomeViewState extends State<HomeView> {
+  bool get incognito => widget.incognito;
+  ValueChanged<String> get onOpen => widget.onOpen;
+  VoidCallback get onSearchTap => widget.onSearchTap;
 
   static const _defaults = <(String, String)>[
     ('Google', 'https://www.google.com'),
@@ -100,6 +111,64 @@ class HomeView extends StatelessWidget {
     ('Claude', 'https://claude.ai'),
     ('WhatsApp', 'https://web.whatsapp.com'),
   ];
+
+  Future<void> _addDial() async {
+    final r = await showDialEditor(context);
+    if (r == null) return;
+    SpeedDial.add(r.name, r.url);
+    if (mounted) setState(() {});
+  }
+
+  void _dialMenu((String, String) q, bool pinned) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Favicon(url: q.$2, size: 28),
+              title: Text(q.$1, maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: Text(hostOf(q.$2)),
+            ),
+            if (!pinned)
+              ListTile(
+                leading: const Icon(Icons.push_pin_outlined),
+                title: const Text('Sematkan ke pintasan'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  SpeedDial.add(q.$1, q.$2);
+                  setState(() {});
+                },
+              ),
+            if (pinned) ...[
+              ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: const Text('Ubah'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final r = await showDialEditor(context, edit: DialItem(q.$1, q.$2));
+                  if (r == null) return;
+                  SpeedDial.update(q.$2, r.name, r.url);
+                  if (mounted) setState(() {});
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.delete_outline_rounded),
+                title: const Text('Hapus pintasan'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  SpeedDial.remove(q.$2);
+                  setState(() {});
+                },
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 
   String _greeting() {
     final h = DateTime.now().hour;
@@ -114,9 +183,15 @@ class HomeView extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
 
-    final quick = <(String, String)>[];
+    // Pintasan yang disematkan pengguna dulu, lalu situs sering dibuka & bawaan.
+    final pinned = SpeedDial.items;
+    final quick = <(String, String)>[
+      for (final d in pinned) (d.name, d.url),
+    ];
+    final pinnedCount = quick.length;
     for (final s in Store.topSites(8)) {
-      quick.add((_label(s.host), s.url));
+      if (quick.length >= 8) break;
+      if (!quick.any((q) => hostOf(q.$2) == s.host)) quick.add((_label(s.host), s.url));
     }
     for (final d in _defaults) {
       if (quick.length >= 8) break;
@@ -254,10 +329,11 @@ class HomeView extends StatelessWidget {
               crossAxisSpacing: 8,
               childAspectRatio: .82,
               children: [
-                for (final q in quick)
+                for (var qi = 0; qi < quick.length; qi++)
                   InkWell(
                     borderRadius: BorderRadius.circular(16),
-                    onTap: () => onOpen(q.$2),
+                    onTap: () => onOpen(quick[qi].$2),
+                    onLongPress: () => _dialMenu(quick[qi], qi < pinnedCount),
                     child: Column(
                       children: [
                         Container(
@@ -268,16 +344,36 @@ class HomeView extends StatelessWidget {
                             color: cs.surfaceContainerHigh,
                             borderRadius: BorderRadius.circular(18),
                           ),
-                          child: Favicon(url: q.$2, size: 30),
+                          child: Favicon(url: quick[qi].$2, size: 30),
                         ),
                         const SizedBox(height: 6),
-                        Text(q.$1,
+                        Text(quick[qi].$1,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontSize: 12)),
                       ],
                     ),
                   ),
+                InkWell(
+                  borderRadius: BorderRadius.circular(16),
+                  onTap: _addDial,
+                  child: Column(
+                    children: [
+                      Container(
+                        width: 56,
+                        height: 56,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: cs.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        child: Icon(Icons.add_rounded, color: cs.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 6),
+                      const Text('Tambah', style: TextStyle(fontSize: 12)),
+                    ],
+                  ),
+                ),
               ],
             ),
             if (marks.isNotEmpty) ...[

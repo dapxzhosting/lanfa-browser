@@ -30,6 +30,8 @@ const kFilterLists = <FilterList>[
       'Iklan situs Indonesia'),
   FilterList('easyprivacy', 'EasyPrivacy', 'https://easylist.to/easylist/easyprivacy.txt',
       'Pelacak & analitik'),
+  FilterList('cookiemonster', "Fanboy's Cookiemonster",
+      'https://secure.fanboy.co.nz/fanboy-cookiemonster.txt', 'Banner & pemberitahuan cookie'),
 ];
 
 const _builtinHosts = <String>[
