@@ -195,6 +195,19 @@ class SecureDns {
     }
   }
 
+  /// Terjemahkan nama lewat DoH saja (tanpa cadangan DNS sistem). Untuk diagnosa.
+  static Future<InternetAddress?> lookupDoh(String host) async {
+    for (final base in _doh) {
+      try {
+        final a = await _query(base, host);
+        if (a != null) return a;
+      } catch (e, s) {
+        logErr(e, s);
+      }
+    }
+    return null;
+  }
+
   // ------------------------------------------------------------------
   // Resolver DNS-over-HTTPS
   // ------------------------------------------------------------------

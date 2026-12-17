@@ -1,6 +1,8 @@
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lanfa_browser/adblock.dart';
 import 'package:lanfa_browser/browser_tab.dart';
+import 'package:lanfa_browser/diagnose.dart';
 import 'package:lanfa_browser/error_page.dart';
 import 'package:lanfa_browser/extras.dart';
 import 'package:lanfa_browser/smart.dart';
@@ -8,6 +10,7 @@ import 'package:lanfa_browser/smart.dart';
 void main() {
   extrasTests();
   errorTests();
+  diagTests();
   group('parseFilterText', () {
     test('aturan jaringan || menjadi host terblokir', () {
       final r = parseFilterText('||ads.example.com^');
@@ -121,5 +124,14 @@ void errorTests() {
     test('alamat biasa tetap', () {
       expect(BrowserTab.resolve('contoh.com'), 'https://contoh.com');
     });
+  });
+}
+
+void diagTests() {
+  test('isBogusAddress mengenali alamat tidak wajar', () {
+    expect(isBogusAddress(InternetAddress('10.1.2.3')), isTrue);
+    expect(isBogusAddress(InternetAddress('127.0.0.1')), isTrue);
+    expect(isBogusAddress(InternetAddress('192.168.0.9')), isTrue);
+    expect(isBogusAddress(InternetAddress('8.8.8.8')), isFalse);
   });
 }

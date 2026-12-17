@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'diagnose.dart';
 import 'secure_dns.dart';
 import 'store.dart';
 
@@ -409,6 +410,22 @@ class _ErrorPageState extends State<ErrorPage> {
                       ],
                     ],
                   ),
+                  if (kind != NetErrorKind.offline && kind != NetErrorKind.scheme) ...[
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: () => showModalBottomSheet<void>(
+                          context: context,
+                          isScrollControlled: true,
+                          showDragHandle: true,
+                          builder: (_) => DiagnoseSheet(host: host),
+                        ),
+                        icon: const Icon(Icons.network_check_rounded),
+                        label: const Text('Diagnosa koneksi'),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 4),
                   TextButton.icon(
                     onPressed: () {
