@@ -181,6 +181,12 @@ class BrowserTab {
     final t = input.trim();
     if (t.isEmpty) return t;
     if (RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(t)) return t;
+    // Salah ketik umum: "contoh,com" -> "contoh.com"
+    final typo = RegExp(
+      r'^([a-z0-9-]+(?:\.[a-z0-9-]+)*),(com|net|org|id|io|me|app|dev|xyz|info|tv|co\.id|my\.id|go\.id|ac\.id)$',
+      caseSensitive: false,
+    ).firstMatch(t);
+    if (typo != null) return 'https://${typo.group(1)}.${typo.group(2)}';
     final looksLikeHost = !t.contains(' ') &&
         (t.contains('.') || t.startsWith('localhost')) &&
         !t.endsWith('.');

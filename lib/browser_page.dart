@@ -31,6 +31,7 @@ import 'ui.dart';
 import 'widgets.dart';
 import 'log.dart';
 import 'extras.dart';
+import 'error_page.dart';
 
 const _incognitoBg = Color(0xFF120C18);
 const _maxLiveTabs = 6;
@@ -1161,7 +1162,14 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
           ),
         if (t.hasError && !t.isHome)
           Positioned.fill(
-            child: ErrorView(message: t.errorText, onRetry: t.reloadPage),
+            child: ErrorPage(
+              key: ValueKey('err_${t.id}_${t.url}_${t.errorText}'),
+              url: t.url,
+              description: t.errorText,
+              onRetry: t.reloadPage,
+              onHome: _goHome,
+              onSearch: (q) => t.open(Store.engineUrl + Uri.encodeQueryComponent(q)),
+            ),
           ),
         if (t.warn != null)
           Positioned.fill(

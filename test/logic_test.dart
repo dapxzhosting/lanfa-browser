@@ -1,10 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lanfa_browser/adblock.dart';
+import 'package:lanfa_browser/browser_tab.dart';
+import 'package:lanfa_browser/error_page.dart';
 import 'package:lanfa_browser/extras.dart';
 import 'package:lanfa_browser/smart.dart';
 
 void main() {
   extrasTests();
+  errorTests();
   group('parseFilterText', () {
     test('aturan jaringan || menjadi host terblokir', () {
       final r = parseFilterText('||ads.example.com^');
@@ -91,6 +94,32 @@ void extrasTests() {
       expect(Backup.countBookmarks(m!), 1);
       expect(Backup.countHistory(m), 0);
       expect(Backup.countPrefs(m), 1);
+    });
+  });
+}
+
+void errorTests() {
+  group('classifyNetError', () {
+    test('mengenali jenis error umum', () {
+      expect(classifyNetError('net::ERR_NAME_NOT_RESOLVED').kind, NetErrorKind.dns);
+      expect(classifyNetError('net::ERR_CONNECTION_RESET').kind, NetErrorKind.reset);
+      expect(classifyNetError('net::ERR_CONNECTION_TIMED_OUT').kind, NetErrorKind.timeout);
+      expect(classifyNetError('net::ERR_INTERNET_DISCONNECTED').kind, NetErrorKind.offline);
+      expect(classifyNetError('net::ERR_CERT_DATE_INVALID').kind, NetErrorKind.ssl);
+      expect(classifyNetError('sesuatu yang aneh').kind, NetErrorKind.unknown);
+    });
+    test('mengambil kode error', () {
+      expect(classifyNetError('net::ERR_CONNECTION_REFUSED').code, 'ERR_CONNECTION_REFUSED');
+    });
+  });
+
+  group('BrowserTab.resolve', () {
+    test('memperbaiki koma salah ketik menjadi titik', () {
+      expect(BrowserTab.resolve('contoh,com'), 'https://contoh.com');
+      expect(BrowserTab.resolve('situs,co.id'), 'https://situs.co.id');
+    });
+    test('alamat biasa tetap', () {
+      expect(BrowserTab.resolve('contoh.com'), 'https://contoh.com');
     });
   });
 }
