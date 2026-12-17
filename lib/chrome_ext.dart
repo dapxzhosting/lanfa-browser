@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:path_provider/path_provider.dart';
 import 'extensions.dart';
+import 'log.dart';
 
 /// Shim `chrome.*` / `browser.*` minimal untuk content script.
 const _chromeShim = r"""window.__lanfaChrome=window.__lanfaChrome||function(id,manifest,msgs,base){
@@ -153,10 +154,10 @@ class ChromeExtStore {
         try {
           _all.add(ChromeExt.fromJson(
               Map<String, dynamic>.from(jsonDecode(f.readAsStringSync()) as Map)));
-        } catch (_) {}
+        } catch (e, s) { logErr(e, s); }
       }
       if (_all.isNotEmpty) await ChromeExtServer.ensure();
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
   }
 
   static bool isInstalled(String id) => _all.any((e) => e.id == id);
@@ -251,7 +252,7 @@ class ChromeExtStore {
       if (f == null) continue;
       try {
         return Map<String, dynamic>.from(jsonDecode(_text(f)) as Map);
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
     }
     return {};
   }
@@ -435,7 +436,7 @@ class ChromeExtServer {
     try {
       _srv = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       _srv!.listen(_handle, onError: (_) {});
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
   }
 
   static String baseFor(String id) =>
@@ -511,7 +512,7 @@ class ChromeExtServer {
       try {
         r.response.statusCode = 500;
         await r.response.close();
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
     }
   }
 }

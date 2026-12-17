@@ -9,6 +9,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:share_plus/share_plus.dart';
 import 'reader.dart';
 import 'store.dart';
+import 'log.dart';
 
 String _esc(String s) => s
     .replaceAll('&', '&amp;')
@@ -141,7 +142,7 @@ class _ReaderPlusPageState extends State<ReaderPlusPage> {
     if (_scrollY > 40) Store.putRaw(_posKey, '$_scrollY');
     try {
       _tts.stop();
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     super.dispose();
   }
 
@@ -235,7 +236,7 @@ a{text-decoration:none}
       _hl.add(_Hl.fromJson(m));
       await _saveHl();
       if (mounted) setState(() {});
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
   }
 
   Future<void> _removeHl(String id) async {
@@ -411,7 +412,7 @@ a{text-decoration:none}
       await _tts.awaitSpeakCompletion(true);
       await _tts.setVolume(1.0);
       await _tts.setPitch(1.0);
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
   }
 
   Future<void> _ensureParas() async {
@@ -422,7 +423,7 @@ a{text-decoration:none}
         final l = jsonDecode(raw.toString()) as List;
         _paras = l.map((e) => e.toString()).toList();
       }
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
   }
 
   List<String> _chunks(String t) {
@@ -465,7 +466,7 @@ a{text-decoration:none}
         _snack('Suara ${_lang == 'id-ID' ? 'Indonesia' : 'Inggris'} belum terpasang, memakai suara bawaan');
       }
       await _tts.setSpeechRate(_rate);
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     if (!mounted || gen != _gen) return;
     setState(() {
       _speaking = true;
@@ -503,7 +504,7 @@ a{text-decoration:none}
     _gen++;
     try {
       await _tts.stop();
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     if (mounted) setState(() => _speaking = false);
   }
 
@@ -533,7 +534,7 @@ a{text-decoration:none}
     _speed = v;
     try {
       await _tts.setSpeechRate(_rate);
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     if (_speaking) {
       await _speakFrom(_idx);
     } else if (mounted) {

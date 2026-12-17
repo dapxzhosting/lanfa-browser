@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart' hide Favicon;
 import 'package:path_provider/path_provider.dart';
 import 'store.dart';
+import 'log.dart';
 
 /// Daftar filter gaya Adblock Plus (EasyList dkk).
 class FilterList {
@@ -133,7 +134,7 @@ Map<String, dynamic> _mergeFiles(List<String> paths) {
       (m['per'] as Map<String, dynamic>).forEach((k, v) {
         per.putIfAbsent(k, () => <String>{}).addAll((v as List).cast<String>());
       });
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
   }
   return {
     'hosts': hosts.toList(),
@@ -163,7 +164,7 @@ class AdBlock {
     try {
       final r = Store.getRaw('adb_enabled');
       if (r != null) return (jsonDecode(r) as List).cast<String>();
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     return ['easylist', 'abpindo'];
   }
 
@@ -181,7 +182,7 @@ class AdBlock {
               custom: true);
         }).toList();
       }
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     return [];
   }
 
@@ -197,7 +198,7 @@ class AdBlock {
     try {
       final r = Store.getRaw('adb_meta');
       if (r != null) return Map<String, dynamic>.from(jsonDecode(r) as Map);
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     return {};
   }
 
@@ -246,7 +247,7 @@ class AdBlock {
     try {
       final d = await getApplicationSupportDirectory();
       _dir = d.path;
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     await reload();
     if (Store.adBlock) unawaited(ensureLists());
   }
@@ -268,7 +269,7 @@ class AdBlock {
       for (final f in todo) {
         try {
           await update(f, rebuild: false);
-        } catch (_) {}
+        } catch (e, s) { logErr(e, s); }
       }
       await reload();
     } finally {
@@ -331,7 +332,7 @@ class AdBlock {
     await _setEnabled(enabledIds.where((e) => e != id).toList());
     try {
       if (_hasFile(id)) await File(_path(id)).delete();
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     final m = _meta..remove(id);
     await _setMeta(m);
     await reload();
@@ -358,7 +359,7 @@ class AdBlock {
           for (final e in (m['per'] as Map).entries)
             e.key as String: (e.value as List).cast<String>()
         };
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
     }
     hosts.removeAll(allow);
     _hosts = hosts;

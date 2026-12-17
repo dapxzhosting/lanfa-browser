@@ -65,6 +65,33 @@ jobs:
       - name: Terapkan patch native (download manager)
         run: bash tool/apply_native.sh
 
+      # Tes logika dasar. Hapus 'continue-on-error' setelah tes terbukti hijau.
+      - name: Jalankan tes
+        continue-on-error: true
+        run: flutter test
+
+      # Tanda tangan rilis (opsional). Isi secret: KEYSTORE_BASE64, KEYSTORE_PASSWORD,
+      # KEY_ALIAS, KEY_PASSWORD. Tanpa secret, APK memakai kunci debug seperti sebelumnya.
+      - name: Siapkan keystore (jika secret ada)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            {
+              echo "storeFile=$RUNNER_TEMP/release.jks"
+              echo "storePassword=$KEYSTORE_PASSWORD"
+              echo "keyAlias=$KEY_ALIAS"
+              echo "keyPassword=$KEY_PASSWORD"
+            } > android/key.properties
+            echo "Keystore rilis dipasang."
+          else
+            echo "Secret keystore tidak ada; memakai kunci debug."
+          fi
+
       - name: Build release APK
         run: flutter build apk --release --split-per-abi
 

@@ -9,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'applock.dart';
 import 'store.dart';
+import 'log.dart';
 
 // =====================================================================
 // Preferensi keamanan
@@ -107,7 +108,7 @@ class SitePrefs {
       raw.forEach((k, v) {
         out[k as String] = SiteCfg.fromJson(Map<String, dynamic>.from(v as Map));
       });
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     _m = out;
     return out;
   }
@@ -352,7 +353,7 @@ class SecGuard {
           (updated == null || DateTime.now().difference(updated!) > maxAge)) {
         unawaited(update());
       }
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
   }
 
   static Future<bool> update() async {
@@ -371,7 +372,7 @@ class SecGuard {
             updated = DateTime.now();
           }
           return true;
-        } catch (_) {}
+        } catch (e, s) { logErr(e, s); }
       }
       return false;
     } finally {

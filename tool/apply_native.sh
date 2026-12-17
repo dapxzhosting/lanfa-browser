@@ -87,3 +87,70 @@ if [ -d native/res ]; then
   cp -r native/res/. android/app/src/main/res/
 fi
 echo "Patch native diterapkan ($PKG)"
+
+# ---------------------------------------------------------------------------
+# Tanda tangan rilis (opsional). Jika android/key.properties ada, APK release
+# ditandatangani dengan kunci itu; jika tidak, memakai kunci debug (seperti dulu).
+# Aman dijalankan berulang kali (ditandai LANFA_SIGNING).
+# ---------------------------------------------------------------------------
+python3 - <<'PY'
+import os, re
+for g in ("android/app/build.gradle.kts", "android/app/build.gradle"):
+    if not os.path.isfile(g):
+        continue
+    s = open(g).read()
+    if "LANFA_SIGNING" in s:
+        print("Signing sudah dipasang di", g)
+        continue
+    kts = g.endswith(".kts")
+    if kts:
+        pre = '''// LANFA_SIGNING
+val keystoreProps = java.util.Properties().apply {
+    val f = rootProject.file("key.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
+'''
+        block = '''    signingConfigs {
+        create("release") {
+            if (keystoreProps.containsKey("storeFile")) {
+                storeFile = file(keystoreProps.getProperty("storeFile"))
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
+    }
+'''
+        s = re.sub(r'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)',
+                   'signingConfig = if (keystoreProps.containsKey("storeFile")) signingConfigs.getByName("release") else signingConfigs.getByName("debug")', s)
+    else:
+        pre = '''// LANFA_SIGNING
+def keystoreProps = new Properties()
+def keystoreFile = rootProject.file("key.properties")
+if (keystoreFile.exists()) { keystoreFile.withInputStream { keystoreProps.load(it) } }
+
+'''
+        block = '''    signingConfigs {
+        release {
+            if (keystoreProps.containsKey("storeFile")) {
+                storeFile file(keystoreProps["storeFile"])
+                storePassword keystoreProps["storePassword"]
+                keyAlias keystoreProps["keyAlias"]
+                keyPassword keystoreProps["keyPassword"]
+            }
+        }
+    }
+'''
+        s = re.sub(r'signingConfig\s+signingConfigs\.debug',
+                   'signingConfig keystoreProps.containsKey("storeFile") ? signingConfigs.release : signingConfigs.debug', s)
+    m = re.search(r'^android\s*\{', s, re.M)
+    if not m:
+        print("Blok android { tidak ditemukan di", g, "- signing dilewati")
+        continue
+    s = s[:m.start()] + pre + s[m.start():]
+    m = re.search(r'^android\s*\{\n', s, re.M)
+    s = s[:m.end()] + block + s[m.end():]
+    open(g, "w").write(s)
+    print("Signing dipasang di", g)
+PY

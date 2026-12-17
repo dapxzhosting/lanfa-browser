@@ -1,0 +1,29 @@
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+coverage/
+*.iml
+.idea/
+.vscode/
+.DS_Store
+
+# PENTING: pubspec.lock dan folder android/ SENGAJA tidak diabaikan
+# supaya versi plugin dan konfigurasi build selalu sama.
+
+# Android: jangan pernah commit kunci/rahasia
+android/.gradle/
+android/local.properties
+android/key.properties
+android/app/debug/
+android/app/profile/
+android/app/release/
+android/captures/
+android/gradle-wrapper.jar
+android/**/GeneratedPluginRegistrant.*
+*.jks
+*.keystore

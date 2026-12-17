@@ -29,6 +29,7 @@ import 'smart.dart';
 import 'store.dart';
 import 'ui.dart';
 import 'widgets.dart';
+import 'log.dart';
 
 const _incognitoBg = Color(0xFF120C18);
 const _maxLiveTabs = 6;
@@ -723,7 +724,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
         webViewController: tab.ctrl,
       );
       cookie = cs.map((c) => '${c.name}=${c.value}').join('; ');
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     try {
       await Downloader.i.add(
         url: r.url,
@@ -2221,10 +2222,10 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
   Future<void> _clearData() async {
     try {
       await InAppWebViewController.clearAllCache();
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     try {
       await CookieManager.instance().deleteAllCookies();
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     await tab.evalString('try{localStorage.clear();sessionStorage.clear();}catch(e){}');
   }
 

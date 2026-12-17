@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'store.dart';
+import 'log.dart';
 
 enum DlState { queued, running, paused, done, failed }
 
@@ -137,10 +138,10 @@ class Downloader extends ChangeNotifier {
               }
             }
             tasks.add(t);
-          } catch (_) {}
+          } catch (e, s) { logErr(e, s); }
         }
       }
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     notifyListeners();
   }
 
@@ -202,12 +203,12 @@ class Downloader extends ChangeNotifier {
       try {
         final f = File(t.temp);
         if (await f.exists()) await f.delete();
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
     }
     if (deleteFile && t.outUri != null) {
       try {
         await _ch.invokeMethod('delete', {'uri': t.outUri});
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
     }
     _changed(force: true);
   }
@@ -264,7 +265,7 @@ class Downloader extends ChangeNotifier {
       try {
         final f = File(t.temp);
         if (await f.exists()) await f.delete();
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
     }
     _stop.remove(t.id);
     t.speed = 0;
@@ -302,7 +303,7 @@ class Downloader extends ChangeNotifier {
         }
         try {
           if (await f.exists()) await f.delete();
-        } catch (_) {}
+        } catch (e, s) { logErr(e, s); }
         t.bytes = 0;
         if (retries >= 1) throw 'Server menolak melanjutkan unduhan';
         return true;
@@ -373,7 +374,7 @@ class Downloader extends ChangeNotifier {
     } finally {
       try {
         await raf?.close();
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
       client.close(force: true);
       _clients.remove(t.id);
     }
@@ -395,7 +396,7 @@ class Downloader extends ChangeNotifier {
       t.time = DateTime.now().millisecondsSinceEpoch;
       try {
         await File(t.temp).delete();
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
       _ch.invokeMethod('done', {'title': t.name, 'text': 'Unduhan selesai'}).catchError((_) => null);
     } on PlatformException catch (e) {
       t.state = DlState.failed;
@@ -468,7 +469,7 @@ class Downloader extends ChangeNotifier {
     if (m1 != null) {
       try {
         return Uri.decodeComponent(m1.group(1)!.trim());
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
     }
     final m2 = RegExp(r'filename\s*=\s*"?([^";]+)"?', caseSensitive: false).firstMatch(h);
     return m2?.group(1)?.trim();

@@ -10,6 +10,7 @@ import 'daily_prefs.dart';
 import 'store.dart';
 import 'ui.dart';
 import 'widgets.dart';
+import 'log.dart';
 
 const _incBg = Color(0xFF120C18);
 
@@ -55,7 +56,7 @@ class TabGroups {
         groups.add(g);
         if (g.id >= _next) _next = g.id + 1;
       }
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
   }
 
   static Future<void> _save() async {
@@ -110,7 +111,7 @@ class TabGroups {
         final id = (raw[i] as num?)?.toInt();
         if (byId(id) != null) _of[tabs[i]] = id;
       }
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
   }
 }
 
@@ -436,7 +437,7 @@ class ClosedTabs {
         _l.add(ClosedTab((m['u'] ?? '') as String, (m['t'] ?? '') as String,
             (m['g'] as num?)?.toInt()));
       }
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
   }
 
   static void _save() =>

@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'browser_tab.dart';
 import 'page_export.dart';
+import 'log.dart';
 
 class MediaItem {
   final int index;
@@ -226,7 +227,7 @@ return "ok";}catch(e){return "Error: "+e;}''';
             'h': m.h > 0 ? m.h : 9,
           })) ??
           false;
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     if (!ok) {
       _exitPipUi();
       return 'Gagal masuk picture-in-picture';
@@ -248,10 +249,10 @@ return "ok";}catch(e){return "Error: "+e;}''';
     if (on && t != null) {
       try {
         await const MethodChannel('lanfa/dl2').invokeMethod('perms');
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
       try {
         await _ch.invokeMethod('bgStart', {'title': t.title});
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
       _bgTab = t;
       bg.value = true;
       _life ??= _Life();
@@ -266,7 +267,7 @@ return "ok";}catch(e){return "Error: "+e;}''';
       _bgTab = null;
       try {
         await _ch.invokeMethod('bgStop');
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
       final l = _life;
       if (l != null) WidgetsBinding.instance.removeObserver(l);
       await bt?.runScript(_bgOffJs);
@@ -295,7 +296,7 @@ return "ok";}catch(e){return "Error: "+e;}''';
         }
         try {
           bt.ctrl?.resumeTimers();
-        } catch (_) {}
+        } catch (e, s) { logErr(e, s); }
         bt.runScript(_kickJs);
       });
     } else if (s == AppLifecycleState.resumed) {
@@ -333,7 +334,7 @@ return "ok";}catch(e){return "Error: "+e;}''';
 
     try {
       c.removeJavaScriptHandler(handlerName: 'LanfaMedia');
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     c.addJavaScriptHandler(
       handlerName: 'LanfaMedia',
       callback: (args) {
@@ -367,15 +368,15 @@ return "ok";}catch(e){return "Error: "+e;}''';
     }
     try {
       await sink?.close();
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     try {
       c.removeJavaScriptHandler(handlerName: 'LanfaMedia');
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
 
     Future<void> cleanup() async {
       try {
         if (await tmp.exists()) await tmp.delete();
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
     }
 
     if (res == 'big') {

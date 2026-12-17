@@ -9,6 +9,7 @@ import 'browser_tab.dart';
 import 'store.dart';
 import 'ui.dart';
 import 'page_export.dart';
+import 'log.dart';
 
 class OfflineItem {
   final String id;
@@ -159,7 +160,7 @@ class OfflineStore {
   static Future<void> remove(OfflineItem i) async {
     try {
       if (i.file != null) await File(i.file!).delete();
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     items.remove(i);
     await _save();
   }
@@ -168,7 +169,7 @@ class OfflineStore {
   static Future<void> removeFile(OfflineItem i) async {
     try {
       if (i.file != null) await File(i.file!).delete();
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     i.file = null;
     i.bytes = 0;
     if (!i.later) items.remove(i);
@@ -179,7 +180,7 @@ class OfflineStore {
     for (final i in List<OfflineItem>.from(items)) {
       try {
         if (i.file != null) await File(i.file!).delete();
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
     }
     items.clear();
     await _save();

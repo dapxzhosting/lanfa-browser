@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'downloader.dart';
 import 'store.dart';
 import 'ui.dart';
+import 'log.dart';
 
 /// Pengunduh memakai DownloadManager Android (lewat MethodChannel di MainActivity).
 class Downloads {
@@ -56,7 +57,7 @@ class Downloads {
   static Future<void> remove(int id) async {
     try {
       await _ch.invokeMethod('remove', {'id': id});
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
   }
 }
 

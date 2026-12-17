@@ -6,6 +6,7 @@ import 'chrome_ext.dart';
 import 'security_store.dart';
 import 'store.dart';
 import 'theme.dart';
+import 'log.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -22,11 +23,11 @@ Future<void> main() async {
           .replaceAll(RegExp(r'\sBuild/[^;)]+'), '')
           .replaceAll(RegExp(r'Version/\d+(\.\d+)*\s'), '');
     }
-  } catch (_) {}
+  } catch (e, s) { logErr(e, s); }
   if (Store.usbDebug) {
     try {
       await InAppWebViewController.setWebContentsDebuggingEnabled(true);
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
   }
   runApp(const LanfaBrowserApp());
 }

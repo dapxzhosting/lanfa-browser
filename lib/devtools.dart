@@ -5,6 +5,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'browser_tab.dart';
 import 'store.dart';
 import 'ui.dart';
+import 'log.dart';
 
 // ======================= Palet (mirip Chrome DevTools) =======================
 class _Pal {
@@ -167,7 +168,7 @@ class _DevToolsPanelState extends State<DevToolsPanel> {
         Store.setUsbDebug(_usb);
         try {
           await InAppWebViewController.setWebContentsDebuggingEnabled(_usb);
-        } catch (_) {}
+        } catch (e, s) { logErr(e, s); }
         break;
       case 'info':
         _info();
@@ -1882,7 +1883,7 @@ class _NetDetailState extends State<_NetDetail> {
     var shown = b;
     try {
       shown = const JsonEncoder.withIndent('  ').convert(jsonDecode(b));
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     return SingleChildScrollView(
       padding: const EdgeInsets.all(12),
       child: SelectableText(shown, style: _mono.copyWith(color: p.text)),
@@ -2111,7 +2112,7 @@ class _AppViewState extends State<_AppView> {
             domain: c.domain,
             webViewController: tab.ctrl,
           );
-        } catch (_) {}
+        } catch (e, s) { logErr(e, s); }
       }
     } else {
       await tab.evalString('$_store.clear();"ok"');
@@ -2131,7 +2132,7 @@ class _AppViewState extends State<_AppView> {
         domain: c.domain,
         webViewController: tab.ctrl,
       );
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     _load();
   }
 

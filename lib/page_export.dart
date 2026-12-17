@@ -12,6 +12,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:path_provider/path_provider.dart';
 import 'browser_tab.dart';
 import 'store.dart';
+import 'log.dart';
 
 /// Nama berkas aman dari judul halaman.
 String safeFileName(String s, {int max = 60}) {
@@ -41,7 +42,7 @@ class FileOut {
   static Future<String?> publish(String src, String name, String mime) async {
     try {
       await _ch.invokeMethod('perms');
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     return _ch.invokeMethod<String>('publish', {
       'src': src,
       'name': name,
@@ -193,7 +194,7 @@ class PageExport {
         if (hidden) await c.evaluateJavascript(source: _showFixedJs);
         await c.evaluateJavascript(
             source: "window.scrollTo(0,$origY);document.documentElement.style.scrollBehavior='';");
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
     }
     if (slices.isEmpty) return null;
 
@@ -235,7 +236,7 @@ class PageExport {
     } finally {
       try {
         await f.delete();
-      } catch (_) {}
+      } catch (e, s) { logErr(e, s); }
     }
   }
 }

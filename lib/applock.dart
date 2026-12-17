@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
+import 'log.dart';
 
 /// Kunci biometrik / PIN perangkat + blokir screenshot (FLAG_SECURE).
 class AppLock {
@@ -30,6 +31,6 @@ class AppLock {
   static Future<void> setSecure(bool on) async {
     try {
       await _ch.invokeMethod('secure', {'on': on});
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
   }
 }

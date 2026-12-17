@@ -12,6 +12,7 @@ import 'extensions.dart' hide UserScript;
 import 'lx_js.dart';
 import 'security_store.dart';
 import 'store.dart';
+import 'log.dart';
 
 const String kDesktopUA =
     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) '
@@ -565,7 +566,7 @@ class BrowserTab {
         SecPrefs.addTrackers(bad.length - _trkCounted);
         _trkCounted = bad.length;
       }
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
   }
 
   Future<bool> hasPasswordField() async => (await evalString(kHasPwJs)) == 'true';
@@ -581,7 +582,7 @@ class BrowserTab {
       for (final c in cookies) {
         await cm.deleteCookie(url: u, name: c.name, domain: c.domain, path: c.path ?? '/');
       }
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
     await runScript('try{localStorage.clear();sessionStorage.clear();}catch(e){}');
   }
 
@@ -774,7 +775,7 @@ class BrowserTab {
         ),
       );
       if (b != null) thumb = b;
-    } catch (_) {}
+    } catch (e, s) { logErr(e, s); }
   }
 
   // ---------- DevTools ----------
