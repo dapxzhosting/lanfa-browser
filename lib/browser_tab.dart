@@ -21,7 +21,7 @@ const String kDesktopUA =
 
 /// Mode desktop yang benar-benar terasa desktop: WebView Android tetap mengikuti
 /// <meta viewport> situs (lebar ponsel) walau User-Agent desktop, sehingga tampilan
-/// rusak. Skrip ini aktif hanya bila UA desktop dipakai: memaksa lebar viewport 1024,
+/// rusak. Skrip ini aktif hanya bila UA desktop dipakai: memaksa lebar viewport 1024 di SEMUA tag viewport (yang terakhir menang),
 /// serta menyamarkan navigator.userAgentData/platform agar situs tidak menganggap ponsel.
 const String kDesktopFixJs = r'''(function(){try{
 if(!/X11; Linux x86_64/.test(navigator.userAgent))return;
@@ -32,9 +32,9 @@ function arm(){if(obs||!document.head)return;
 obs=new MutationObserver(fix);
 obs.observe(document.head,{childList:true,subtree:true,attributes:true,attributeFilter:["content","name"]});}
 function fix(){var h=document.head;if(!h)return;
-var m=document.querySelector('meta[name="viewport"]');
-if(!m){m=document.createElement("meta");m.setAttribute("name","viewport");h.appendChild(m);}
-if(m.getAttribute("content")!==W)m.setAttribute("content",W);
+var ms=document.querySelectorAll('meta[name="viewport"]');
+if(!ms.length){var m=document.createElement("meta");m.setAttribute("name","viewport");m.setAttribute("content",W);h.appendChild(m);}
+else{for(var i=0;i<ms.length;i++){if(ms[i].getAttribute("content")!==W)ms[i].setAttribute("content",W);}}
 arm();}
 fix();
 document.addEventListener("DOMContentLoaded",fix);
