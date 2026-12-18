@@ -306,6 +306,21 @@ class MainActivity : FlutterFragmentActivity() {
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
     }
 
+    /** Salin dengan buffer besar (1 MB). copyTo bawaan memakai 8 KB, sangat lambat di penyimpanan scoped/FUSE. */
+    private fun copyBig(src: File, out: java.io.OutputStream) {
+        val buf = ByteArray(1 shl 20)
+        src.inputStream().use { i ->
+            out.use { o ->
+                while (true) {
+                    val n = i.read(buf)
+                    if (n < 0) break
+                    o.write(buf, 0, n)
+                }
+                o.flush()
+            }
+        }
+    }
+
     /** Salin berkas sementara ke tujuan akhir; hasilnya URI string. */
     private fun publish(src: File, name: String, mime0: String, tree: String): String {
         val mime = if (mime0.isBlank()) guessMime(name) else mime0
@@ -318,7 +333,7 @@ class MainActivity : FlutterFragmentActivity() {
             val doc = DocumentsContract.createDocument(resolver, parent, mime, name)
                 ?: throw Exception("Tidak bisa membuat file di folder tujuan")
             val out = resolver.openOutputStream(doc, "w") ?: throw Exception("Tidak bisa menulis ke folder tujuan")
-            out.use { o -> src.inputStream().use { it.copyTo(o) } }
+            copyBig(src, out)
             return doc.toString()
         }
 
@@ -332,7 +347,7 @@ class MainActivity : FlutterFragmentActivity() {
                 ?: throw Exception("Gagal membuat berkas di folder Download")
             try {
                 val out = resolver.openOutputStream(uri, "w") ?: throw Exception("Tidak bisa menulis berkas")
-                out.use { o -> src.inputStream().use { it.copyTo(o) } }
+                copyBig(src, out)
                 val done = ContentValues()
                 done.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 resolver.update(uri, done, null, null)
@@ -356,7 +371,7 @@ class MainActivity : FlutterFragmentActivity() {
                 n++
             }
         }
-        src.inputStream().use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+        copyBig(src, f.outputStream())
         try {
             @Suppress("DEPRECATION")
             val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager

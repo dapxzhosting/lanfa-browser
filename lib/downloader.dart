@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show min;
+import 'dart:typed_data' show BytesBuilder;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -8,6 +10,19 @@ import 'store.dart';
 import 'log.dart';
 
 enum DlState { queued, running, paused, done, failed }
+
+/// Satu potongan berkas pada unduhan multi-koneksi. [end] inklusif.
+/// [done] hanya bertambah SETELAH datanya benar-benar tertulis ke disk,
+/// jadi aman dipakai untuk melanjutkan unduhan.
+class DlSeg {
+  final int start;
+  final int end;
+  int done;
+  DlSeg(this.start, this.end, [this.done = 0]);
+  int get next => start + done;
+  int get remaining => end - next + 1;
+  bool get finished => next > end;
+}
 
 class DlTask {
   final String id;
@@ -25,6 +40,8 @@ class DlTask {
   String? error;
   String? outUri;
   int time;
+  List<DlSeg> segs; // rencana potongan (kosong = unduhan satu aliran)
+  bool noSplit; // server tidak cocok untuk multi-koneksi
 
   // Data sementara (tidak disimpan)
   bool saving = false;
@@ -46,7 +63,10 @@ class DlTask {
     this.error,
     this.outUri,
     int? time,
-  }) : time = time ?? DateTime.now().millisecondsSinceEpoch;
+    List<DlSeg>? segs,
+    this.noSplit = false,
+  })  : time = time ?? DateTime.now().millisecondsSinceEpoch,
+        segs = segs ?? <DlSeg>[];
 
   bool get active => state == DlState.running || state == DlState.queued;
   bool get canResume => state == DlState.paused || state == DlState.failed;
@@ -68,6 +88,8 @@ class DlTask {
         'err': error,
         'out': outUri,
         'time': time,
+        'sg': [for (final g in segs) [g.start, g.end, g.done]],
+        'ns': noSplit,
       };
 
   factory DlTask.fromJson(Map<String, dynamic> j) => DlTask(
@@ -88,17 +110,50 @@ class DlTask {
         error: j['err'] as String?,
         outUri: j['out'] as String?,
         time: ((j['time'] ?? 0) as num).toInt(),
+        segs: [
+          for (final e in ((j['sg'] ?? const []) as List))
+            DlSeg((e[0] as num).toInt(), (e[1] as num).toInt(), (e[2] as num).toInt())
+        ],
+        noSplit: (j['ns'] ?? false) as bool,
       );
 }
 
-/// Mesin unduhan: HTTP Range (jeda/lanjut), simpan ke folder pilihan lewat
+enum _Next { done, restart }
+
+class _Refused implements Exception {
+  final int code;
+  final bool ranged;
+  _Refused(this.code, {this.ranged = false});
+  bool get retry => const {408, 425, 429, 500, 502, 503, 504, 509}.contains(code) || (ranged && code == 403);
+  bool get throttled => ranged && const {403, 429, 503, 509}.contains(code);
+  @override
+  String toString() => 'Server membalas HTTP $code';
+}
+
+class _Retry implements Exception {
+  final String m;
+  _Retry(this.m);
+  @override
+  String toString() => m;
+}
+
+class _NoSplit implements Exception {}
+
+class _Stopped implements Exception {}
+
+/// Mesin unduhan: multi-koneksi (HTTP Range paralel), jeda/lanjut, retry otomatis, simpan ke folder pilihan lewat
 /// MediaStore / SAF, notifikasi + foreground service lewat MainActivity.
 class Downloader extends ChangeNotifier {
   Downloader._();
   static final Downloader i = Downloader._();
 
   static const _ch = MethodChannel('lanfa/dl2');
-  static const _maxParallel = 3;
+  static const _maxParallel = 3; // unduhan yang berjalan bersamaan
+  static const _maxConn = 8; // koneksi per unduhan (mode multi-koneksi)
+  static const _firstPiece = 4 << 20; // potongan pertama sekaligus "probe" server
+  static const _flushBytes = 256 << 10; // tulis ke disk per 256 KB, bukan per paket
+  static const _stall = Duration(seconds: 30); // koneksi diam selama ini dianggap macet
+  static const _maxTries = 6; // percobaan ulang otomatis
 
   final List<DlTask> tasks = [];
   final Map<String, HttpClient> _clients = {};
@@ -132,7 +187,16 @@ class Downloader extends ChangeNotifier {
             if (t.state != DlState.done) {
               // Proses mati saat unduhan berjalan -> jadikan "dijeda".
               final f = File(t.temp);
-              t.bytes = f.existsSync() ? f.lengthSync() : 0;
+              if (t.segs.isNotEmpty) {
+                if (f.existsSync() && f.lengthSync() == t.total) {
+                  t.bytes = t.segs.fold<int>(0, (a, g) => a + g.done);
+                } else {
+                  t.segs = <DlSeg>[];
+                  t.bytes = 0;
+                }
+              } else {
+                t.bytes = f.existsSync() ? f.lengthSync() : 0;
+              }
               if (t.state == DlState.running || t.state == DlState.queued) {
                 t.state = DlState.paused;
               }
@@ -257,9 +321,50 @@ class Downloader extends ChangeNotifier {
     t.speed = 0;
     _stop.remove(t.id);
     _changed(force: true);
-    var retries = 0;
-    while (await _attempt(t, retries)) {
-      retries++;
+    var tries = 0;
+    var restarts = 0;
+    while (true) {
+      var why = _stop[t.id];
+      if (why == null) {
+        final before = t.bytes;
+        try {
+          final r = await _transfer(t, restarts);
+          if (r == _Next.restart) {
+            restarts++;
+            continue;
+          }
+          why = _stop[t.id];
+          if (why == null) {
+            await _publish(t);
+            break;
+          }
+        } on _NoSplit {
+          // Server tidak benar-benar mendukung Range -> ulang sebagai satu aliran.
+          await _resetFile(t);
+          t.noSplit = true;
+          restarts++;
+          continue;
+        } catch (e) {
+          why = _stop[t.id];
+          if (why == null) {
+            if (_retryable(e) && tries < _maxTries) {
+              // Koneksi putus / macet: coba lagi otomatis, lanjut dari byte terakhir.
+              if (t.bytes > before) {
+                tries = 0; // ada kemajuan: sambung lagi langsung
+                continue;
+              }
+              tries++;
+              await Future<void>.delayed(Duration(seconds: min(8, 1 << tries)));
+              continue;
+            }
+            t.state = DlState.failed;
+            t.error = _msg(e);
+            break;
+          }
+        }
+      }
+      if (why == 'pause') t.state = DlState.paused;
+      break;
     }
     if (_stop[t.id] == 'cancel') {
       try {
@@ -273,111 +378,326 @@ class Downloader extends ChangeNotifier {
     _pump();
   }
 
-  /// true = perlu diulang dari awal (416 dengan berkas parsial).
-  Future<bool> _attempt(DlTask t, int retries) async {
-    final client = HttpClient()
-      ..autoUncompress = false
-      ..connectionTimeout = const Duration(seconds: 20);
-    _clients[t.id] = client;
-    RandomAccessFile? raf;
+  Future<void> _resetFile(DlTask t) async {
     try {
       final f = File(t.temp);
+      if (await f.exists()) await f.delete();
+    } catch (e, s) { logErr(e, s); }
+    t.segs = <DlSeg>[];
+    t.bytes = 0;
+  }
+
+  Future<HttpClientResponse> _request(DlTask t, HttpClient client, {int? from, int? to}) async {
+    final req = await client.getUrl(Uri.parse(t.url));
+    req.followRedirects = true;
+    req.maxRedirects = 8;
+    req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+    t.headers.forEach((k, v) {
+      if (v.isNotEmpty) req.headers.set(k, v);
+    });
+    if (from != null) req.headers.set(HttpHeaders.rangeHeader, 'bytes=$from-${to ?? ''}');
+    // Server yang menerima koneksi tapi tidak menjawab = macet; jangan menunggu selamanya.
+    return req.close().timeout(_stall, onTimeout: () {
+      req.abort();
+      throw TimeoutException('Server tidak merespons');
+    });
+  }
+
+  void _meta(DlTask t, HttpClientResponse res) {
+    if (t.nameAuto) {
+      final n = _cdName(res.headers.value('content-disposition'));
+      if (n != null && n.trim().isNotEmpty) t.name = cleanName(n);
+    }
+    final ct = res.headers.contentType;
+    if (t.mime.isEmpty && ct != null) t.mime = ct.mimeType;
+  }
+
+  /// Penghitung kecepatan + penyegar tampilan (setiap 0,5 detik).
+  Timer _startMeter(DlTask t) {
+    var last = DateTime.now();
+    var lastBytes = t.bytes;
+    return Timer.periodic(const Duration(milliseconds: 500), (_) {
+      final now = DateTime.now();
+      final dt = now.difference(last).inMilliseconds;
+      if (dt <= 0) return;
+      final inst = ((t.bytes - lastBytes) * 1000 / dt).clamp(0.0, double.infinity).toDouble();
+      t.speed = t.speed <= 0 ? inst : (t.speed * 0.5 + inst * 0.5);
+      last = now;
+      lastBytes = t.bytes;
+      _changed();
+    });
+  }
+
+  /// Satu putaran jaringan. Mengembalikan [_Next.restart] bila perlu diulang
+  /// dari awal (mis. 416), melempar error bila gagal.
+  Future<_Next> _transfer(DlTask t, int restarts) async {
+    final client = HttpClient()
+      ..autoUncompress = false
+      ..connectionTimeout = const Duration(seconds: 20)
+      ..idleTimeout = const Duration(seconds: 20);
+    _clients[t.id] = client;
+    final meter = _startMeter(t);
+    try {
+      final f = File(t.temp);
+
+      // Lanjutkan unduhan multi-koneksi yang sudah punya rencana potongan.
+      if (t.segs.isNotEmpty) {
+        if (await f.exists() && await f.length() == t.total) {
+          await _runMulti(t, client, null);
+          return _Next.done;
+        }
+        await _resetFile(t);
+      }
+
       var have = await f.exists() ? await f.length() : 0;
-      final req = await client.getUrl(Uri.parse(t.url));
-      req.followRedirects = true;
-      req.maxRedirects = 8;
-      req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-      t.headers.forEach((k, v) {
-        if (v.isNotEmpty) req.headers.set(k, v);
-      });
-      if (have > 0) req.headers.set(HttpHeaders.rangeHeader, 'bytes=$have-');
-      final res = await req.close();
+      final probe = have == 0 && !t.noSplit;
+      final res = await _request(
+        t,
+        client,
+        from: probe ? 0 : (have > 0 ? have : null),
+        to: probe ? _firstPiece - 1 : null,
+      );
       final code = res.statusCode;
 
       if (code == 416) {
-        await res.drain<void>();
+        try { await res.drain<void>(); } catch (_) {}
         if (have > 0 && t.total > 0 && have >= t.total) {
           t.bytes = have;
-          await _publish(t);
-          return false;
+          return _Next.done;
         }
-        try {
-          if (await f.exists()) await f.delete();
-        } catch (e, s) { logErr(e, s); }
-        t.bytes = 0;
-        if (retries >= 1) throw 'Server menolak melanjutkan unduhan';
-        return true;
+        await _resetFile(t);
+        if (have == 0) t.noSplit = true; // berkas kosong / Range ditolak
+        if (restarts >= 2) throw 'Server menolak melanjutkan unduhan';
+        return _Next.restart;
       }
       if (code != 200 && code != 206) {
-        await res.drain<void>();
-        throw 'Server membalas HTTP $code';
+        throw _Refused(code);
       }
 
       var append = false;
       if (code == 206) {
-        append = have > 0;
-        final cr = res.headers.value(HttpHeaders.contentRangeHeader);
-        final m = cr == null ? null : RegExp(r'/(\d+)\s*$').firstMatch(cr);
-        if (m != null) {
-          t.total = int.parse(m.group(1)!);
-        } else if (res.contentLength >= 0) {
-          t.total = have + res.contentLength;
+        final m = RegExp(r'bytes\s+(\d+)-(\d+)/(\d+|\*)')
+            .firstMatch(res.headers.value(HttpHeaders.contentRangeHeader) ?? '');
+        final start = m == null ? -1 : int.parse(m.group(1)!);
+        final total = (m == null || m.group(3) == '*') ? -1 : int.parse(m.group(3)!);
+        if (probe) {
+          if (start != 0 || total <= 0) {
+            t.noSplit = true;
+            return _Next.restart;
+          }
+          t.total = total;
+          _meta(t, res);
+          if (total > _firstPiece) {
+            // Server mendukung Range & berkas besar -> pecah jadi potongan paralel.
+            await _preallocate(f, total);
+            t.segs = _plan(total);
+            t.bytes = 0;
+            await _runMulti(t, client, res);
+            return _Next.done;
+          }
+          have = 0; // berkas kecil: seluruh isinya ada di balasan ini
+        } else {
+          append = have > 0;
+          if (total > 0) {
+            t.total = total;
+          } else if (res.contentLength >= 0) {
+            t.total = have + res.contentLength;
+          }
         }
       } else {
         have = 0; // server mengirim dari awal
         t.total = res.contentLength >= 0 ? res.contentLength : -1;
+        _meta(t, res);
       }
 
-      if (have == 0) {
-        if (t.nameAuto) {
-          final n = _cdName(res.headers.value('content-disposition'));
-          if (n != null && n.trim().isNotEmpty) t.name = cleanName(n);
-        }
-        final ct = res.headers.contentType;
-        if (t.mime.isEmpty && ct != null) t.mime = ct.mimeType;
-      }
-
-      t.bytes = have;
-      raf = await f.open(mode: append ? FileMode.append : FileMode.write);
-      var last = DateTime.now();
-      var lastBytes = have;
-      await for (final chunk in res) {
-        await raf.writeFrom(chunk);
-        t.bytes += chunk.length;
-        final now = DateTime.now();
-        final dt = now.difference(last).inMilliseconds;
-        if (dt >= 500) {
-          t.speed = (t.bytes - lastBytes) * 1000 / dt;
-          last = now;
-          lastBytes = t.bytes;
-          _changed();
-        }
-      }
-      await raf.close();
-      raf = null;
-      if (_stop.containsKey(t.id)) throw 'dihentikan';
-      if (t.total > 0 && t.bytes < t.total) throw 'Koneksi terputus';
-      if (t.total <= 0) t.total = t.bytes;
-      await _publish(t);
-      return false;
-    } catch (e) {
-      final why = _stop[t.id];
-      if (why == 'cancel') {
-        // dihapus pengguna; tidak ada yang perlu dicatat
-      } else if (why == 'pause') {
-        t.state = DlState.paused;
-      } else {
-        t.state = DlState.failed;
-        t.error = _msg(e);
-      }
-      return false;
+      await _pipeSingle(t, res, f, have, append);
+      return _Next.done;
     } finally {
-      try {
-        await raf?.close();
-      } catch (e, s) { logErr(e, s); }
+      meter.cancel();
       client.close(force: true);
       _clients.remove(t.id);
     }
+  }
+
+  /// Unduhan satu aliran (server tanpa Range, berkas kecil, atau lanjutan lama).
+  Future<void> _pipeSingle(DlTask t, HttpClientResponse res, File f, int have, bool append) async {
+    RandomAccessFile? raf;
+    final buf = BytesBuilder(copy: false);
+    var last = DateTime.now();
+    Future<void> flush() async {
+      final r = raf;
+      if (r == null || buf.isEmpty) return;
+      final data = buf.takeBytes();
+      await r.writeFrom(data);
+      t.bytes += data.length;
+      last = DateTime.now();
+    }
+
+    t.bytes = have;
+    try {
+      raf = await f.open(mode: append ? FileMode.append : FileMode.write);
+      await for (final chunk in res.timeout(_stall)) {
+        buf.add(chunk);
+        if (buf.length >= _flushBytes || DateTime.now().difference(last).inMilliseconds >= 1000) {
+          await flush();
+        }
+      }
+      await flush();
+    } finally {
+      try { await flush(); } catch (_) {} // sisa data (mis. saat dijeda)
+      try { await raf?.close(); } catch (e, s) { logErr(e, s); }
+    }
+    if (_stop.containsKey(t.id)) throw _Stopped();
+    if (t.total > 0 && t.bytes < t.total) throw _Retry('Koneksi terputus');
+    if (t.total <= 0) t.total = t.bytes;
+  }
+
+  static Future<void> _preallocate(File f, int total) async {
+    final r = await f.open(mode: FileMode.write);
+    try {
+      await r.truncate(total);
+    } finally {
+      await r.close();
+    }
+  }
+
+  /// Potongan pertama [_firstPiece] (sudah diminta saat probe), sisanya
+  /// dibagi rata; pekerja mengambil potongan secara dinamis sehingga koneksi
+  /// yang cepat otomatis mengerjakan lebih banyak.
+  static List<DlSeg> _plan(int total) {
+    final piece = (total ~/ (_maxConn * 3)).clamp(2 << 20, 16 << 20).toInt();
+    final segs = <DlSeg>[DlSeg(0, _firstPiece - 1)];
+    var s = _firstPiece;
+    while (s < total) {
+      final e = (s + piece < total ? s + piece : total) - 1;
+      segs.add(DlSeg(s, e));
+      s = e + 1;
+    }
+    return segs;
+  }
+
+  Future<void> _runMulti(DlTask t, HttpClient client, HttpClientResponse? first) async {
+    final f = File(t.temp);
+    final segs = t.segs;
+    t.bytes = segs.fold<int>(0, (a, g) => a + g.done);
+    _changed(force: true); // simpan rencana potongan
+    final claimed = <int>{};
+    var allowed = _maxConn;
+    Object? fatal;
+    HttpClientResponse? pre = first;
+
+    bool halted() => fatal != null || _stop.containsKey(t.id);
+
+    Future<void> worker(int wid) async {
+      RandomAccessFile? raf;
+      try {
+        raf = await f.open(mode: FileMode.append);
+        while (!halted() && wid < allowed) {
+          var idx = -1;
+          for (var k = 0; k < segs.length; k++) {
+            if (!segs[k].finished && !claimed.contains(k)) {
+              idx = k;
+              break;
+            }
+          }
+          if (idx < 0) break;
+          claimed.add(idx);
+          try {
+            final seg = segs[idx];
+            var fails = 0;
+            while (!seg.finished && !halted() && wid < allowed) {
+              final before = seg.done;
+              try {
+                final p = (idx == 0 && seg.done == 0) ? pre : null;
+                if (p != null) pre = null;
+                await _fetchPiece(t, client, raf, seg, p);
+              } catch (e) {
+                if (_stop.containsKey(t.id)) return;
+                // Server menolak terlalu banyak koneksi -> kurangi jumlah koneksi.
+                if (e is _Refused && e.throttled && allowed > 1) allowed--;
+                if (!_retryable(e)) {
+                  fatal ??= e;
+                  return;
+                }
+                if (seg.done > before) {
+                  fails = 0; // ada kemajuan: sambung lagi langsung, tanpa jeda
+                  continue;
+                }
+                if (++fails > _maxTries) {
+                  fatal ??= e;
+                  return;
+                }
+                await Future<void>.delayed(Duration(seconds: min(8, 1 << fails)));
+              }
+            }
+          } finally {
+            claimed.remove(idx);
+          }
+        }
+      } catch (e) {
+        fatal ??= e;
+      } finally {
+        try { await raf?.close(); } catch (e, s) { logErr(e, s); }
+      }
+    }
+
+    var lastProgress = -1;
+    while (segs.any((g) => !g.finished) && !halted()) {
+      final prog = segs.fold<int>(0, (a, g) => a + g.done);
+      if (prog == lastProgress) throw _Retry('Koneksi terputus'); // satu putaran tanpa kemajuan
+      lastProgress = prog;
+      final n = min(allowed, segs.where((g) => !g.finished).length);
+      await Future.wait([for (var w = 0; w < n; w++) worker(w)]);
+    }
+    if (_stop.containsKey(t.id)) throw _Stopped();
+    final fe = fatal;
+    if (fe != null) throw fe;
+    if (segs.any((g) => !g.finished)) throw _Retry('Koneksi terputus');
+    t.bytes = t.total;
+  }
+
+  Future<void> _fetchPiece(
+      DlTask t, HttpClient client, RandomAccessFile raf, DlSeg seg, HttpClientResponse? pre) async {
+    final res = pre ?? await _request(t, client, from: seg.next, to: seg.end);
+    if (res.statusCode != 206) {
+      if (res.statusCode == 200) throw _NoSplit();
+      throw _Refused(res.statusCode, ranged: true);
+    }
+    if (pre == null) {
+      final m = RegExp(r'bytes\s+(\d+)-').firstMatch(res.headers.value(HttpHeaders.contentRangeHeader) ?? '');
+      if (m == null || int.parse(m.group(1)!) != seg.next) throw _NoSplit();
+    }
+
+    final want = seg.remaining;
+    var got = 0;
+    final buf = BytesBuilder(copy: false);
+    var last = DateTime.now();
+    Future<void> flush() async {
+      if (buf.isEmpty) return;
+      final data = buf.takeBytes();
+      await raf.setPosition(seg.next);
+      await raf.writeFrom(data);
+      seg.done += data.length;
+      t.bytes += data.length;
+      last = DateTime.now();
+    }
+
+    try {
+      await for (final chunk in res.timeout(_stall)) {
+        final room = want - got;
+        if (room <= 0) continue; // kelebihan dari server diabaikan
+        final c = chunk.length > room ? chunk.sublist(0, room) : chunk;
+        buf.add(c);
+        got += c.length;
+        if (buf.length >= _flushBytes || DateTime.now().difference(last).inMilliseconds >= 1000) {
+          await flush();
+        }
+      }
+      await flush();
+    } finally {
+      try { await flush(); } catch (_) {} // simpan sisa data saat dijeda / terputus
+    }
+    if (!seg.finished) throw _Retry('Koneksi terputus');
   }
 
   Future<void> _publish(DlTask t) async {
@@ -452,6 +772,13 @@ class Downloader extends ChangeNotifier {
     _notifOn = true;
     _ch.invokeMethod('progress', {'text': text, 'pct': pct}).catchError((_) => null);
   }
+
+  static bool _retryable(Object e) =>
+      e is SocketException ||
+      e is HttpException ||
+      e is TimeoutException ||
+      e is _Retry ||
+      (e is _Refused && e.retry);
 
   static String _msg(Object e) {
     if (e is SocketException) return 'Koneksi bermasalah (${e.message})';
