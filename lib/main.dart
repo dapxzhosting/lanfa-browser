@@ -8,9 +8,18 @@ import 'store.dart';
 import 'theme.dart';
 import 'log.dart';
 import 'secure_dns.dart';
+import 'dart:ui' show PlatformDispatcher;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (d) {
+    logErr(d.exception, d.stack, 'flutter');
+    FlutterError.presentError(d);
+  };
+  PlatformDispatcher.instance.onError = (e, s) {
+    logErr(e, s, 'async');
+    return true;
+  };
   await Store.init();
   await ChromeExtStore.init();
   try {

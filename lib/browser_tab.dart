@@ -19,6 +19,28 @@ const String kDesktopUA =
     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) '
     'Chrome/124.0.0.0 Safari/537.36';
 
+/// Mode desktop yang benar-benar terasa desktop: WebView Android tetap mengikuti
+/// <meta viewport> situs (lebar ponsel) walau User-Agent desktop, sehingga tampilan
+/// rusak. Skrip ini aktif hanya bila UA desktop dipakai: memaksa lebar viewport 1024,
+/// serta menyamarkan navigator.userAgentData/platform agar situs tidak menganggap ponsel.
+const String kDesktopFixJs = r'''(function(){try{
+if(!/X11; Linux x86_64/.test(navigator.userAgent))return;
+try{Object.defineProperty(Navigator.prototype,"userAgentData",{get:function(){return undefined;},configurable:true});}catch(e){}
+try{Object.defineProperty(Navigator.prototype,"platform",{get:function(){return "Linux x86_64";},configurable:true});}catch(e){}
+var W="width=1024",obs=null;
+function arm(){if(obs||!document.head)return;
+obs=new MutationObserver(fix);
+obs.observe(document.head,{childList:true,subtree:true,attributes:true,attributeFilter:["content","name"]});}
+function fix(){var h=document.head;if(!h)return;
+var m=document.querySelector('meta[name="viewport"]');
+if(!m){m=document.createElement("meta");m.setAttribute("name","viewport");h.appendChild(m);}
+if(m.getAttribute("content")!==W)m.setAttribute("content",W);
+arm();}
+fix();
+document.addEventListener("DOMContentLoaded",fix);
+new MutationObserver(fix).observe(document.documentElement,{childList:true});
+}catch(e){}})();''';
+
 const Map<String, String?> kUaPresets = {
   'Default': null,
   'Desktop Chrome': kDesktopUA,
@@ -93,6 +115,7 @@ class BrowserTab {
   String errorText = '';
   String uaName = 'Default';
   String? _customUA;
+  bool _noCache = false; // muat ulang tanpa cache sekali (saat ganti UA)
 
   // Siklus hidup WebView
   bool started = false; // WebView sudah pernah dibuat
@@ -206,6 +229,7 @@ class BrowserTab {
         useShouldOverrideUrlLoading: true,
         useOnDownloadStart: true,
         userAgent: currentUA,
+        cacheMode: _noCache ? CacheMode.LOAD_NO_CACHE : CacheMode.LOAD_DEFAULT,
         isInspectable: Store.usbDebug,
         textZoom: _zoom(),
         supportZoom: true,
@@ -261,6 +285,7 @@ class BrowserTab {
         UserScript(source: hookJs, injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START),
         UserScript(source: kStatJs, injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START),
         UserScript(source: kPwJs, injectionTime: UserScriptInjectionTime.AT_DOCUMENT_END),
+        UserScript(source: kDesktopFixJs, injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START),
         if (ExtraPrefs.cookieShield)
           UserScript(source: CookieShield.js, injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START),
       ]),
@@ -544,6 +569,10 @@ class BrowserTab {
 
   Future<void> _afterLoad() async {
     _httpsUpgradedTo = null;
+    if (_noCache) {
+      _noCache = false;
+      unawaited(ctrl?.setSettings(settings: _settings()) ?? Future<void>.value());
+    }
     if (ExtraPrefs.cookieShield) unawaited(runScript(CookieShield.js));
     unawaited(_applySite());
     unawaited(collectTrackers());
@@ -724,6 +753,8 @@ class BrowserTab {
     uaName = name;
     desktop = ua == kDesktopUA;
     _customUA = ua;
+    // Muat ulang halaman ini tanpa cache (hanya tab ini) agar tidak memakai versi lama.
+    _noCache = !isHome;
     await ctrl?.setSettings(settings: _settings());
     if (!isHome) await ctrl?.reload();
     onChanged();

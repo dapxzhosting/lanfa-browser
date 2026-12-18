@@ -12,6 +12,7 @@ import 'dart:typed_data';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'store.dart';
 import 'log.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 
 class _Cached {
   final InternetAddress addr;
@@ -34,6 +35,29 @@ class SecureDns {
 
   /// Apakah proxy sedang berjalan dan dipakai WebView.
   static bool get active => _srv != null;
+
+  /// Untuk indikator di UI.
+  static final ValueNotifier<bool> activeNotifier = ValueNotifier(false);
+
+  /// Pesan yang perlu ditampilkan ke pengguna (mis. dimatikan otomatis).
+  static final ValueNotifier<String?> notice = ValueNotifier(null);
+
+  static int _faults = 0; // kegagalan DoH beruntun
+  static const int _maxFaults = 6;
+
+  static void _fault() {
+    _faults++;
+    if (_faults >= _maxFaults && active) {
+      _faults = 0;
+      unawaited(_autoOff());
+    }
+  }
+
+  static Future<void> _autoOff() async {
+    await setEnabled(false);
+    notice.value =
+        'DNS aman dimatikan otomatis karena server DNS tidak bisa dijangkau dari jaringan ini.';
+  }
 
   /// Dipanggil saat aplikasi dimulai.
   static Future<void> init() async {
@@ -59,11 +83,13 @@ class SecureDns {
         srv.listen(_onClient, onError: (Object e, StackTrace s) => logErr(e, s));
         _srv = srv;
       }
+      _faults = 0;
       await ProxyController.instance().setProxyOverride(
         settings: ProxySettings(
           proxyRules: [ProxyRule(url: 'http://127.0.0.1:${_srv!.port}')],
         ),
       );
+      activeNotifier.value = true;
       return true;
     } catch (e, s) {
       logErr(e, s);
@@ -85,6 +111,7 @@ class SecureDns {
     }
     _srv = null;
     _cache.clear();
+    activeNotifier.value = false;
   }
 
   // ------------------------------------------------------------------
@@ -216,17 +243,23 @@ class SecureDns {
     if (literal != null) return literal;
     final c = _cache[host];
     if (c != null && c.until.isAfter(DateTime.now())) return c.addr;
+    var threw = 0;
     for (final base in _doh) {
       try {
         final a = await _query(base, host);
+        _faults = 0;
         if (a != null) {
           _cache[host] = _Cached(a, DateTime.now().add(const Duration(seconds: 60)));
           return a;
         }
       } catch (e, s) {
-        logErr(e, s);
+        threw++;
+        logErr(e, s, 'DoH');
       }
     }
+    // Hanya dihitung gangguan bila SEMUA server DNS gagal dijangkau
+    // (nama yang memang tidak ada bukan gangguan).
+    if (threw == _doh.length) _fault();
     // Cadangan terakhir: DNS sistem.
     final sys = await InternetAddress.lookup(host);
     if (sys.isEmpty) throw SocketException('Tidak bisa menerjemahkan $host');

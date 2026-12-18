@@ -153,6 +153,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    SecureDns.notice.addListener(_dnsNotice);
     _addr.addListener(() {
       if (_addrFocus.hasFocus && mounted) setState(() {});
     });
@@ -186,8 +187,16 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     }
   }
 
+  void _dnsNotice() {
+    final m = SecureDns.notice.value;
+    if (m == null) return;
+    SecureDns.notice.value = null;
+    if (mounted) _snack(m);
+  }
+
   @override
   void dispose() {
+    SecureDns.notice.removeListener(_dnsNotice);
     WidgetsBinding.instance.removeObserver(this);
     _tick?.cancel();
     _addr.dispose();
@@ -1284,6 +1293,16 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                   color: (!t.isHome && !secure) ? Colors.orange : fg.withValues(alpha: .7),
                 ),
               ),
+            ),
+            ValueListenableBuilder<bool>(
+              valueListenable: SecureDns.activeNotifier,
+              builder: (_, on, __) => on
+                  ? Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: Icon(Icons.dns_outlined,
+                          size: 16, color: Theme.of(context).colorScheme.primary),
+                    )
+                  : const SizedBox.shrink(),
             ),
             const SizedBox(width: 8),
             Expanded(

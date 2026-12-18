@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'extras.dart';
+import 'error_log_page.dart';
 import 'secure_dns.dart';
 import 'store.dart';
 import 'log.dart';
@@ -183,6 +184,19 @@ class ExtraSettings {
           );
           if (r == null) return;
           ExtraPrefs.setAutoCloseDays(r);
+          refresh();
+        },
+      ),
+      ListTile(
+        leading: const Icon(Icons.bug_report_outlined),
+        title: const Text('Log error'),
+        subtitle: Text('${recentLogs.length} catatan sejak aplikasi dibuka'),
+        trailing: const Icon(Icons.chevron_right_rounded),
+        onTap: () async {
+          await Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const ErrorLogPage()),
+          );
           refresh();
         },
       ),
