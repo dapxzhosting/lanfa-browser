@@ -20,6 +20,18 @@ class DownloadService : Service() {
         @Volatile
         var running = false
 
+        /** Dipasang MainActivity: meneruskan tombol notifikasi ke Dart. */
+        @Volatile
+        var onAction: ((String) -> Unit)? = null
+
+        private fun actionIntent(ctx: Context, action: String, code: Int): PendingIntent {
+            val i = Intent(ctx, DownloadService::class.java).setAction(action)
+            val flags = if (Build.VERSION.SDK_INT >= 23)
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            else PendingIntent.FLAG_UPDATE_CURRENT
+            return PendingIntent.getService(ctx, code, i, flags)
+        }
+
         private fun channel(ctx: Context, id: String, name: String, importance: Int) {
             if (Build.VERSION.SDK_INT >= 26) {
                 val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -44,6 +56,8 @@ class DownloadService : Service() {
             b.setOngoing(true)
             if (pct >= 0) b.setProgress(100, pct, false) else b.setProgress(0, 0, true)
             openIntent(ctx)?.let { b.setContentIntent(it) }
+            b.addAction(android.R.drawable.ic_media_pause, "Jeda semua", actionIntent(ctx, "pause_all", 11))
+            b.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Batal", actionIntent(ctx, "cancel_all", 12))
             return b.build()
         }
 
@@ -62,6 +76,12 @@ class DownloadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val act = intent?.action
+        if (act == "pause_all" || act == "cancel_all") {
+            onAction?.invoke(act)
+            if (!running) stopSelf()
+            return START_NOT_STICKY
+        }
         val text = intent?.getStringExtra("text") ?: "Mengunduh"
         val pct = intent?.getIntExtra("pct", -1) ?: -1
         val n = build(this, text, pct)

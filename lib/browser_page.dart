@@ -740,7 +740,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       return;
     }
     final name = Downloader.suggestName(r.url, r.filename);
-    final choice = await showDownloadDialog(context, name: name, host: hostOf(r.url));
+    final choice = await showDownloadDialog(context, name: name, host: hostOf(r.url), url: r.url);
     if (choice == null || !mounted) return;
     var cookie = '';
     try {
@@ -2184,7 +2184,8 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
             _Act(Icons.key_outlined, 'Kata sandi', _openPasswords),
             _Act(Icons.bookmarks_outlined, 'Daftar bookmark', () => _showList('Bookmark', true)),
             _Act(Icons.history_rounded, 'Riwayat', () => _showList('Riwayat', false)),
-            _Act(Icons.download_rounded, 'Unduhan', _openDownloads),
+            _Act(Icons.download_rounded,
+                Downloader.i.activeCount > 0 ? 'Unduhan (${Downloader.i.activeCount})' : 'Unduhan', _openDownloads),
             _Act(Icons.extension_rounded, 'Ekstensi', _openExtensions),
             _Act(Icons.bug_report_outlined, 'DevTools', _toggleDev, enabled: inPage, active: _devOpen),
             _Act(Icons.settings_outlined, 'Pengaturan', _openSettings),

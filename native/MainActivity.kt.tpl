@@ -27,6 +27,7 @@ class MainActivity : FlutterFragmentActivity() {
     private var pendingPick: MethodChannel.Result? = null
     private var doneId = 5000
     private var mediaCh: MethodChannel? = null
+    private var dlCh: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -43,7 +44,10 @@ class MainActivity : FlutterFragmentActivity() {
         }
 
         // ---- Mesin unduhan (jeda/lanjut dikerjakan di Dart) ----
-        MethodChannel(messenger, "lanfa/dl2").setMethodCallHandler { call, result ->
+        val dl2 = MethodChannel(messenger, "lanfa/dl2")
+        dlCh = dl2
+        DownloadService.onAction = { a -> runOnUiThread { dlCh?.invokeMethod("notifAction", a) } }
+        dl2.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
                     "perms" -> {
@@ -131,6 +135,47 @@ class MainActivity : FlutterFragmentActivity() {
                             }
                         } catch (e: Exception) {}
                         result.success(ok)
+                    }
+                    "free" -> {
+                        val path = call.argument<String>("path") ?: filesDir.absolutePath
+                        result.success(android.os.StatFs(path).availableBytes)
+                    }
+                    "charging" -> {
+                        val bi = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                        val st = bi?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
+                        result.success(
+                            st == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+                                st == android.os.BatteryManager.BATTERY_STATUS_FULL
+                        )
+                    }
+                    "share" -> {
+                        val uri = Uri.parse(call.argument<String>("uri")!!)
+                        var mime = call.argument<String>("mime") ?: ""
+                        if (mime.isBlank() || mime == "application/octet-stream") {
+                            mime = contentResolver.getType(uri) ?: guessMime(call.argument<String>("name") ?: "")
+                        }
+                        val si = Intent(Intent.ACTION_SEND)
+                        si.type = mime
+                        si.putExtra(Intent.EXTRA_STREAM, uri)
+                        si.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        val chooser = Intent.createChooser(si, null)
+                        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        try {
+                            startActivity(chooser)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "openFolder" -> {
+                        try {
+                            val fi = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+                            fi.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(fi)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
                     }
                     "pickFolder" -> {
                         pendingPick?.success(null)

@@ -95,6 +95,39 @@ class Store {
     await _p.setString('dlfoldername', name);
   }
 
+  // ---- Pengaturan unduhan ----
+  /// Jumlah koneksi per unduhan (1 = mati/tanpa pemecahan).
+  static int get dlConn => (_p.getInt('dl_conn') ?? 8).clamp(1, 16).toInt();
+  static Future<void> setDlConn(int v) => _p.setInt('dl_conn', v);
+
+  /// Unduhan yang berjalan bersamaan.
+  static int get dlParallel => (_p.getInt('dl_par') ?? 3).clamp(1, 5).toInt();
+  static Future<void> setDlParallel(int v) => _p.setInt('dl_par', v);
+
+  /// Batas kecepatan total dalam KB/dtk (0 = tanpa batas).
+  static int get dlLimitKb => _p.getInt('dl_limit') ?? 0;
+  static Future<void> setDlLimitKb(int v) => _p.setInt('dl_limit', v);
+
+  static bool get dlWifiOnly => _p.getBool('dl_wifi') ?? false;
+  static Future<void> setDlWifiOnly(bool v) => _p.setBool('dl_wifi', v);
+
+  static bool get dlChargingOnly => _p.getBool('dl_charge') ?? false;
+  static Future<void> setDlChargingOnly(bool v) => _p.setBool('dl_charge', v);
+
+  /// Jadwal: unduhan hanya berjalan pada jendela waktu (menit sejak tengah malam).
+  static bool get dlSchedule => _p.getBool('dl_sched') ?? false;
+  static Future<void> setDlSchedule(bool v) => _p.setBool('dl_sched', v);
+  static int get dlSchedFrom => _p.getInt('dl_sched_from') ?? 0;
+  static int get dlSchedTo => _p.getInt('dl_sched_to') ?? 360;
+  static Future<void> setDlSchedWindow(int from, int to) async {
+    await _p.setInt('dl_sched_from', from);
+    await _p.setInt('dl_sched_to', to);
+  }
+
+  /// Hitung SHA-256 setelah unduhan selesai.
+  static bool get dlHash => _p.getBool('dl_hash') ?? false;
+  static Future<void> setDlHash(bool v) => _p.setBool('dl_hash', v);
+
   static bool get usbDebug => _p.getBool('usbdebug') ?? false;
   static void setUsbDebug(bool v) => _p.setBool('usbdebug', v);
 

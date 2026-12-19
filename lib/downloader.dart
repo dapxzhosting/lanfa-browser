@@ -8,8 +8,28 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'store.dart';
 import 'log.dart';
+import 'sha256.dart';
 
 enum DlState { queued, running, paused, done, failed }
+
+String fmtBytes(int b) {
+  if (b <= 0) return '-';
+  if (b < 1024) return '$b B';
+  if (b < 1048576) return '${(b / 1024).toStringAsFixed(1)} KB';
+  if (b < 1073741824) return '${(b / 1048576).toStringAsFixed(1)} MB';
+  return '${(b / 1073741824).toStringAsFixed(2)} GB';
+}
+
+String fmtSpeed(double bps) => bps <= 0 ? '-' : '${fmtBytes(bps.round())}/dtk';
+
+/// "sisa 1 mnt 20 dtk", kosong bila tak bisa dihitung.
+String fmtEta(int bytes, int total, double speed) {
+  if (total <= 0 || speed < 1 || bytes >= total) return '';
+  final sec = ((total - bytes) / speed).ceil();
+  if (sec < 60) return 'sisa $sec dtk';
+  if (sec < 3600) return 'sisa ${sec ~/ 60} mnt ${sec % 60} dtk';
+  return 'sisa ${sec ~/ 3600} j ${(sec % 3600) ~/ 60} mnt';
+}
 
 /// Satu potongan berkas pada unduhan multi-koneksi. [end] inklusif.
 /// [done] hanya bertambah SETELAH datanya benar-benar tertulis ke disk,
@@ -26,7 +46,7 @@ class DlSeg {
 
 class DlTask {
   final String id;
-  final String url;
+  String url;
   String name;
   bool nameAuto;
   String mime;
@@ -42,10 +62,16 @@ class DlTask {
   int time;
   List<DlSeg> segs; // rencana potongan (kosong = unduhan satu aliran)
   bool noSplit; // server tidak cocok untuk multi-koneksi
+  int prio; // >0 = didahulukan di antrean
+  String? sha; // SHA-256 (bila fitur verifikasi aktif)
 
   // Data sementara (tidak disimpan)
   bool saving = false;
   double speed = 0;
+  int conns = 0; // koneksi yang sedang aktif
+  bool autoPaused = false; // dijeda otomatis (offline / Wi-Fi / jadwal)
+  bool force = false; // abaikan jadwal & syarat jaringan
+  String? note; // keterangan sementara (mis. memverifikasi)
 
   DlTask({
     required this.id,
@@ -65,10 +91,13 @@ class DlTask {
     int? time,
     List<DlSeg>? segs,
     this.noSplit = false,
+    this.prio = 0,
+    this.sha,
   })  : time = time ?? DateTime.now().millisecondsSinceEpoch,
         segs = segs ?? <DlSeg>[];
 
   bool get active => state == DlState.running || state == DlState.queued;
+  bool get isApk => name.toLowerCase().endsWith('.apk') || mime == 'application/vnd.android.package-archive';
   bool get canResume => state == DlState.paused || state == DlState.failed;
   double? get progress => total > 0 ? (bytes / total).clamp(0.0, 1.0).toDouble() : null;
 
@@ -90,6 +119,8 @@ class DlTask {
         'time': time,
         'sg': [for (final g in segs) [g.start, g.end, g.done]],
         'ns': noSplit,
+        'pr': prio,
+        'sha': sha,
       };
 
   factory DlTask.fromJson(Map<String, dynamic> j) => DlTask(
@@ -115,6 +146,8 @@ class DlTask {
             DlSeg((e[0] as num).toInt(), (e[1] as num).toInt(), (e[2] as num).toInt())
         ],
         noSplit: (j['ns'] ?? false) as bool,
+        prio: ((j['pr'] ?? 0) as num).toInt(),
+        sha: j['sha'] as String?,
       );
 }
 
@@ -137,6 +170,16 @@ class _Retry implements Exception {
   String toString() => m;
 }
 
+class _Fatal implements Exception {
+  final String m;
+  _Fatal(this.m);
+  @override
+  String toString() => m;
+}
+
+/// Ukuran file di server tidak sama dengan yang sudah terunduh (mis. link diganti).
+class _Mismatch implements Exception {}
+
 class _NoSplit implements Exception {}
 
 class _Stopped implements Exception {}
@@ -148,8 +191,8 @@ class Downloader extends ChangeNotifier {
   static final Downloader i = Downloader._();
 
   static const _ch = MethodChannel('lanfa/dl2');
-  static const _maxParallel = 3; // unduhan yang berjalan bersamaan
-  static const _maxConn = 8; // koneksi per unduhan (mode multi-koneksi)
+  static int get _maxParallel => Store.dlParallel; // unduhan bersamaan (pengaturan)
+  static int get _maxConn => Store.dlConn; // koneksi per unduhan (pengaturan)
   static const _firstPiece = 4 << 20; // potongan pertama sekaligus "probe" server
   static const _flushBytes = 256 << 10; // tulis ke disk per 256 KB, bukan per paket
   static const _stall = Duration(seconds: 30); // koneksi diam selama ini dianggap macet
@@ -163,6 +206,13 @@ class Downloader extends ChangeNotifier {
   Timer? _saveTimer;
   int _lastNotif = 0;
   bool _notifOn = false;
+  Timer? _watch;
+  String _net = 'wifi'; // wifi | mobile | none
+  bool _charging = true;
+  bool _mobileOk = false; // pengguna mengizinkan data seluler untuk sesi ini
+  String? _hold; // alasan unduhan tertahan (untuk banner)
+  DateTime _limAt = DateTime.now();
+  Map<String, dynamic> _stats = {};
 
   int get activeCount => tasks.where((t) => t.state == DlState.running).length;
 
@@ -206,7 +256,20 @@ class Downloader extends ChangeNotifier {
         }
       }
     } catch (e, s) { logErr(e, s); }
+    try {
+      final raw = Store.getRaw('dl_stats');
+      if (raw != null) _stats = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+    } catch (e, s) { logErr(e, s); }
+    _ch.setMethodCallHandler((c) async {
+      if (c.method == 'notifAction') {
+        final a = c.arguments as String?;
+        if (a == 'pause_all') pauseAll();
+        if (a == 'cancel_all') unawaited(cancelAll());
+      }
+      return null;
+    });
     notifyListeners();
+    _ensureWatch();
   }
 
   // ---------- API ----------
@@ -221,6 +284,7 @@ class Downloader extends ChangeNotifier {
   }) async {
     await init();
     _ch.invokeMethod('perms').catchError((_) => null);
+    await _refreshGate();
     final id = DateTime.now().microsecondsSinceEpoch.toString();
     final t = DlTask(
       id: id,
@@ -239,7 +303,8 @@ class Downloader extends ChangeNotifier {
     return t;
   }
 
-  void pause(DlTask t) {
+  void pause(DlTask t, {bool auto = false}) {
+    if (!auto) t.autoPaused = false;
     if (t.state == DlState.queued) {
       t.state = DlState.paused;
       _changed(force: true);
@@ -252,6 +317,7 @@ class Downloader extends ChangeNotifier {
 
   void resume(DlTask t) {
     if (!t.canResume) return;
+    t.autoPaused = false;
     t.state = DlState.queued;
     t.error = null;
     _changed(force: true);
@@ -302,16 +368,260 @@ class Downloader extends ChangeNotifier {
     }
   }
 
+  // ---------- Jaringan, jadwal, batas kecepatan ----------
+  String? get holdMsg => _hold;
+
+  /// Total kecepatan semua unduhan yang sedang berjalan.
+  double get totalSpeed =>
+      tasks.where((t) => t.state == DlState.running).fold<double>(0, (a, t) => a + t.speed);
+
+  /// Alasan sebuah unduhan tertahan (null = boleh berjalan).
+  String? gateFor(DlTask t) => (t.state == DlState.queued || t.autoPaused) ? _gateMsg(t) : null;
+
+  String? _gateMsg(DlTask? t) {
+    if (t != null && t.force) return null;
+    if (_net == 'none') return 'Tidak ada koneksi internet';
+    if (Store.dlWifiOnly && _net != 'wifi' && !_mobileOk) return 'Menunggu Wi-Fi';
+    if (Store.dlChargingOnly && !_charging) return 'Menunggu pengisi daya';
+    if (Store.dlSchedule && !_inWindow()) {
+      return 'Menunggu jadwal (${_hm(Store.dlSchedFrom)}–${_hm(Store.dlSchedTo)})';
+    }
+    return null;
+  }
+
+  static String _hm(int m) =>
+      '${(m ~/ 60).toString().padLeft(2, '0')}:${(m % 60).toString().padLeft(2, '0')}';
+
+  bool _inWindow() {
+    final from = Store.dlSchedFrom, to = Store.dlSchedTo;
+    if (from == to) return true;
+    final n = DateTime.now();
+    final m = n.hour * 60 + n.minute;
+    return from < to ? (m >= from && m < to) : (m >= from || m < to);
+  }
+
+  /// Izinkan data seluler untuk unduhan yang sedang menunggu Wi-Fi (sampai aplikasi ditutup).
+  void continueOnMobile() {
+    _mobileOk = true;
+    _hold = _gateMsg(null);
+    notifyListeners();
+    _pump();
+  }
+
+  Future<String> _netKind() async {
+    try {
+      final l = await NetworkInterface.list(includeLoopback: false, includeLinkLocal: true);
+      var wifi = false, other = false;
+      for (final i in l) {
+        final routable = i.addresses.any((a) => !a.isLinkLocal && !a.isLoopback);
+        if (!routable) continue;
+        final n = i.name.toLowerCase();
+        if (n.startsWith('wlan') || n.startsWith('wifi') || n.startsWith('eth')) {
+          wifi = true;
+        } else if (RegExp(r'rmnet|ccmni|pdp|wwan|ppp|seth|usb|rndis').hasMatch(n)) {
+          other = true;
+        }
+      }
+      if (wifi) return 'wifi';
+      return other ? 'mobile' : 'none';
+    } catch (_) {
+      return 'wifi'; // tidak bisa memeriksa: jangan menghalangi unduhan
+    }
+  }
+
+  Future<void> _refreshGate() async {
+    _net = await _netKind();
+    if (Store.dlChargingOnly) {
+      try {
+        _charging = (await _ch.invokeMethod<bool>('charging')) ?? true;
+      } catch (_) {
+        _charging = true;
+      }
+    } else {
+      _charging = true;
+    }
+    if (_net == 'wifi') _mobileOk = false;
+    _hold = _gateMsg(null);
+  }
+
+  bool _hasLive() => tasks.any((t) => t.state == DlState.running || t.state == DlState.queued || t.autoPaused);
+
+  void _ensureWatch() {
+    if (_hasLive()) {
+      _watch ??= Timer.periodic(const Duration(seconds: 4), (_) => unawaited(_tick()));
+    } else if (_watch != null) {
+      _watch!.cancel();
+      _watch = null;
+      _hold = null;
+    }
+  }
+
+  Future<void> _tick() async {
+    await _refreshGate();
+    for (final t in tasks.toList()) {
+      final m = _gateMsg(t);
+      if (t.state == DlState.running && !t.saving && m != null) {
+        t.autoPaused = true;
+        pause(t, auto: true);
+      } else if (t.autoPaused && t.state == DlState.paused && m == null) {
+        resume(t);
+      }
+    }
+    notifyListeners();
+    _pump();
+    _ensureWatch();
+  }
+
+  /// Batas kecepatan total (KB/dtk dari pengaturan). Dipanggil per potongan data.
+  Future<void> _throttle(int n) {
+    final kb = Store.dlLimitKb;
+    if (kb <= 0) return Future<void>.value();
+    final now = DateTime.now();
+    if (_limAt.isBefore(now)) _limAt = now;
+    _limAt = _limAt.add(Duration(microseconds: (n * 1000000 / (kb * 1024)).round()));
+    final wait = _limAt.difference(now);
+    return wait.inMilliseconds > 30 ? Future<void>.delayed(wait) : Future<void>.value();
+  }
+
+  // ---------- Ruang penyimpanan ----------
+  Future<int?> freeSpace() async {
+    if (_dir == null) return null;
+    try {
+      final r = await _ch.invokeMethod<num>('free', {'path': _dir});
+      return r?.toInt();
+    } catch (_) {
+      return null; // build lama tanpa fitur ini
+    }
+  }
+
+  Future<void> _checkSpace(DlTask t) async {
+    if (t.total <= 0) return;
+    final free = await freeSpace();
+    if (free == null) return;
+    // Folder bawaan: berkas sementara + salinan akhir ada di penyimpanan yang sama.
+    final need = (t.folder.isEmpty ? t.total * 2 : t.total) + (32 << 20) - t.bytes;
+    if (need > free) {
+      throw _Fatal('Ruang penyimpanan tidak cukup (butuh sekitar ${fmtBytes(need)}, tersedia ${fmtBytes(free)})');
+    }
+  }
+
+  // ---------- Statistik ----------
+  static String _monthKey([DateTime? d]) {
+    final n = d ?? DateTime.now();
+    return '${n.year}-${n.month.toString().padLeft(2, '0')}';
+  }
+
+  void _addStat(int bytes) {
+    final k = _monthKey();
+    final cur = Map<String, dynamic>.from((_stats[k] ?? {'b': 0, 'n': 0}) as Map);
+    cur['b'] = ((cur['b'] ?? 0) as num).toInt() + bytes;
+    cur['n'] = ((cur['n'] ?? 0) as num).toInt() + 1;
+    _stats[k] = cur;
+    Store.putRaw('dl_stats', jsonEncode(_stats));
+  }
+
+  ({int bytes, int files}) get monthStats {
+    final m = _stats[_monthKey()];
+    if (m is! Map) return (bytes: 0, files: 0);
+    return (bytes: ((m['b'] ?? 0) as num).toInt(), files: ((m['n'] ?? 0) as num).toInt());
+  }
+
+  // ---------- Operasi massal & bantu ----------
+  void pauseAll() {
+    for (final t in tasks.toList()) {
+      if (t.state == DlState.running || t.state == DlState.queued) pause(t);
+    }
+  }
+
+  void resumeAll() {
+    for (final t in tasks.toList()) {
+      if (t.canResume) resume(t);
+    }
+  }
+
+  Future<void> cancelAll() async {
+    for (final t in tasks.toList()) {
+      if (t.state == DlState.running || t.state == DlState.queued || t.state == DlState.paused) {
+        await remove(t);
+      }
+    }
+  }
+
+  Future<void> clearFinished({bool deleteFiles = false}) async {
+    for (final t in tasks.toList()) {
+      if (t.state == DlState.done) await remove(t, deleteFile: deleteFiles);
+    }
+  }
+
+  /// Dahulukan di antrean (dan abaikan jadwal untuk unduhan ini bila diminta [now]).
+  void prioritize(DlTask t) {
+    t.prio = 1;
+    _changed(force: true);
+    _pump();
+  }
+
+  void startNow(DlTask t) {
+    t.force = true;
+    t.prio = 1;
+    if (t.canResume) {
+      resume(t);
+    } else {
+      _changed(force: true);
+      _pump();
+    }
+  }
+
+  /// Ganti link (mis. link kedaluwarsa). Bagian yang sudah terunduh dipertahankan;
+  /// bila ukuran file di link baru berbeda, mesin otomatis mulai ulang.
+  void updateUrl(DlTask t, String url) {
+    if (t.state == DlState.running || t.saving) return;
+    t.url = url;
+    t.error = null;
+    _changed(force: true);
+    resume(t);
+  }
+
+  DlTask? duplicateOf(String url, String name) {
+    final n = cleanName(name).toLowerCase();
+    for (final t in tasks) {
+      if (t.state == DlState.failed) continue;
+      if (t.url == url) return t;
+      if (t.state == DlState.done && t.name.toLowerCase() == n) return t;
+    }
+    return null;
+  }
+
+  Future<bool> shareFile(DlTask t) async {
+    if (t.outUri == null) return false;
+    try {
+      return (await _ch.invokeMethod<bool>('share', {'uri': t.outUri, 'mime': t.mime, 'name': t.name})) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openFolder() async {
+    try {
+      return (await _ch.invokeMethod<bool>('openFolder')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   // ---------- Mesin ----------
   void _pump() {
     var running = tasks.where((t) => t.state == DlState.running).length;
-    for (final t in tasks.reversed.toList()) {
+    final q = tasks.where((t) => t.state == DlState.queued).toList()
+      ..sort((a, b) {
+        final c = b.prio.compareTo(a.prio);
+        return c != 0 ? c : a.time.compareTo(b.time);
+      });
+    for (final t in q) {
       if (running >= _maxParallel) break;
-      if (t.state == DlState.queued) {
-        t.state = DlState.running;
-        running++;
-        unawaited(_run(t));
-      }
+      if (_gateMsg(t) != null) continue; // tertahan jaringan / jadwal
+      t.state = DlState.running;
+      running++;
+      unawaited(_run(t));
     }
   }
 
@@ -338,6 +648,18 @@ class Downloader extends ChangeNotifier {
             await _publish(t);
             break;
           }
+        } on _Mismatch {
+          // File di server berbeda dari yang sudah terunduh -> mulai ulang dari nol agar tidak rusak.
+          if (restarts >= 2) {
+            t.state = DlState.failed;
+            t.error = 'Ukuran file di server terus berubah';
+            break;
+          }
+          await _resetFile(t);
+          t.total = -1;
+          t.noSplit = false;
+          restarts++;
+          continue;
         } on _NoSplit {
           // Server tidak benar-benar mendukung Range -> ulang sebagai satu aliran.
           await _resetFile(t);
@@ -374,6 +696,7 @@ class Downloader extends ChangeNotifier {
     }
     _stop.remove(t.id);
     t.speed = 0;
+    t.conns = 0;
     _changed(force: true);
     _pump();
   }
@@ -450,7 +773,7 @@ class Downloader extends ChangeNotifier {
       }
 
       var have = await f.exists() ? await f.length() : 0;
-      final probe = have == 0 && !t.noSplit;
+      final probe = have == 0 && !t.noSplit && _maxConn > 1;
       final res = await _request(
         t,
         client,
@@ -489,14 +812,23 @@ class Downloader extends ChangeNotifier {
           _meta(t, res);
           if (total > _firstPiece) {
             // Server mendukung Range & berkas besar -> pecah jadi potongan paralel.
+            await _checkSpace(t);
             await _preallocate(f, total);
-            t.segs = _plan(total);
+            t.segs = _plan(total, _maxConn);
             t.bytes = 0;
             await _runMulti(t, client, res);
             return _Next.done;
           }
           have = 0; // berkas kecil: seluruh isinya ada di balasan ini
         } else {
+          if (total > 0 && t.total > 0 && total != t.total) {
+            // File di server berbeda dari yang sudah terunduh -> mulai ulang agar tidak rusak.
+            await _resetFile(t);
+            t.total = -1;
+            t.noSplit = false;
+            if (restarts >= 2) throw _Fatal('Ukuran file di server berubah');
+            return _Next.restart;
+          }
           append = have > 0;
           if (total > 0) {
             t.total = total;
@@ -510,6 +842,7 @@ class Downloader extends ChangeNotifier {
         _meta(t, res);
       }
 
+      await _checkSpace(t);
       await _pipeSingle(t, res, f, have, append);
       return _Next.done;
     } finally {
@@ -536,7 +869,9 @@ class Downloader extends ChangeNotifier {
     t.bytes = have;
     try {
       raf = await f.open(mode: append ? FileMode.append : FileMode.write);
+      t.conns = 1;
       await for (final chunk in res.timeout(_stall)) {
+        await _throttle(chunk.length);
         buf.add(chunk);
         if (buf.length >= _flushBytes || DateTime.now().difference(last).inMilliseconds >= 1000) {
           await flush();
@@ -564,8 +899,8 @@ class Downloader extends ChangeNotifier {
   /// Potongan pertama [_firstPiece] (sudah diminta saat probe), sisanya
   /// dibagi rata; pekerja mengambil potongan secara dinamis sehingga koneksi
   /// yang cepat otomatis mengerjakan lebih banyak.
-  static List<DlSeg> _plan(int total) {
-    final piece = (total ~/ (_maxConn * 3)).clamp(2 << 20, 16 << 20).toInt();
+  static List<DlSeg> _plan(int total, int conn) {
+    final piece = (total ~/ (conn * 3)).clamp(2 << 20, 16 << 20).toInt();
     final segs = <DlSeg>[DlSeg(0, _firstPiece - 1)];
     var s = _firstPiece;
     while (s < total) {
@@ -610,7 +945,12 @@ class Downloader extends ChangeNotifier {
               try {
                 final p = (idx == 0 && seg.done == 0) ? pre : null;
                 if (p != null) pre = null;
-                await _fetchPiece(t, client, raf, seg, p);
+                t.conns++;
+                try {
+                  await _fetchPiece(t, client, raf, seg, p);
+                } finally {
+                  t.conns--;
+                }
               } catch (e) {
                 if (_stop.containsKey(t.id)) return;
                 // Server menolak terlalu banyak koneksi -> kurangi jumlah koneksi.
@@ -664,8 +1004,13 @@ class Downloader extends ChangeNotifier {
       throw _Refused(res.statusCode, ranged: true);
     }
     if (pre == null) {
-      final m = RegExp(r'bytes\s+(\d+)-').firstMatch(res.headers.value(HttpHeaders.contentRangeHeader) ?? '');
+      final m = RegExp(r'bytes\s+(\d+)-\d+/(\d+|\*)')
+          .firstMatch(res.headers.value(HttpHeaders.contentRangeHeader) ?? '');
       if (m == null || int.parse(m.group(1)!) != seg.next) throw _NoSplit();
+      final tot = m.group(2) == '*' ? -1 : int.parse(m.group(2)!);
+      if (tot > 0 && t.total > 0 && tot != t.total) {
+        throw _Mismatch();
+      }
     }
 
     final want = seg.remaining;
@@ -687,6 +1032,7 @@ class Downloader extends ChangeNotifier {
         final room = want - got;
         if (room <= 0) continue; // kelebihan dari server diabaikan
         final c = chunk.length > room ? chunk.sublist(0, room) : chunk;
+        await _throttle(c.length);
         buf.add(c);
         got += c.length;
         if (buf.length >= _flushBytes || DateTime.now().difference(last).inMilliseconds >= 1000) {
@@ -703,6 +1049,15 @@ class Downloader extends ChangeNotifier {
   Future<void> _publish(DlTask t) async {
     t.saving = true;
     if (t.total <= 0) t.total = t.bytes;
+    if (Store.dlHash) {
+      t.note = 'Memverifikasi (SHA-256)…';
+      _changed(force: true);
+      try {
+        t.sha = await sha256File(t.temp);
+      } catch (e, s) { logErr(e, s); }
+      t.note = null;
+    }
+    t.note = 'Menyimpan ke folder tujuan…';
     _changed(force: true);
     try {
       final uri = await _ch.invokeMethod<String>('publish', {
@@ -714,6 +1069,7 @@ class Downloader extends ChangeNotifier {
       t.outUri = uri;
       t.state = DlState.done;
       t.time = DateTime.now().millisecondsSinceEpoch;
+      _addStat(t.total > 0 ? t.total : t.bytes);
       try {
         await File(t.temp).delete();
       } catch (e, s) { logErr(e, s); }
@@ -723,12 +1079,14 @@ class Downloader extends ChangeNotifier {
       t.error = 'Gagal menyimpan: ${e.message ?? e.code}';
     } finally {
       t.saving = false;
+      t.note = null;
     }
   }
 
   // ---------- Pendukung ----------
   void _changed({bool force = false}) {
     notifyListeners();
+    _ensureWatch();
     _syncNotif(force: force);
     if (force) {
       _saveNow();
@@ -768,7 +1126,9 @@ class Downloader extends ChangeNotifier {
       }
     }
     final pct = (!unknown && tot > 0) ? (b * 100 ~/ tot) : -1;
-    final text = run.length == 1 ? run.first.name : '${run.length} unduhan berjalan';
+    final sp = run.fold<double>(0, (a, t) => a + t.speed);
+    final head = run.length == 1 ? run.first.name : '${run.length} unduhan berjalan';
+    final text = sp > 0 ? '$head • ${fmtSpeed(sp)}' : head;
     _notifOn = true;
     _ch.invokeMethod('progress', {'text': text, 'pct': pct}).catchError((_) => null);
   }

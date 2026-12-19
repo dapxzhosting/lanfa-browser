@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'adblock.dart';
 import 'adblock_page.dart';
 import 'applock.dart';
+import 'download_settings_page.dart';
 import 'downloader.dart';
 import 'daily.dart';
 import 'extras_ui.dart';
@@ -204,6 +205,19 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ]),
             _section('Unduhan', [
+              ListTile(
+                leading: const Icon(Icons.speed_rounded),
+                title: const Text('Pengaturan unduhan'),
+                subtitle: const Text('Koneksi, batas kecepatan, Wi-Fi saja, jadwal'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const DownloadSettingsPage()),
+                  );
+                  if (mounted) setState(() {});
+                },
+              ),
               ListTile(
                 leading: const Icon(Icons.folder_outlined),
                 title: const Text('Folder unduhan'),
