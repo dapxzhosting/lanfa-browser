@@ -177,6 +177,34 @@ class MainActivity : FlutterFragmentActivity() {
                             result.success(false)
                         }
                     }
+                    "thumb" -> {
+                        val tUri = Uri.parse(call.argument<String>("uri")!!)
+                        val tMime = call.argument<String>("mime") ?: ""
+                        val tName = call.argument<String>("name") ?: ""
+                        val tSize = call.argument<Int>("size") ?: 160
+                        Thread {
+                            var bytes: ByteArray? = null
+                            try {
+                                bytes = makeThumb(tUri, tMime, tName, tSize)
+                            } catch (e: Throwable) {
+                                // tanpa thumbnail: Dart memakai ikon
+                            }
+                            runOnUiThread { result.success(bytes) }
+                        }.start()
+                    }
+                    "unzip" -> {
+                        val zUri = Uri.parse(call.argument<String>("uri")!!)
+                        val zRoot = call.argument<String>("root") ?: "zip"
+                        val zTree = call.argument<String>("tree") ?: ""
+                        Thread {
+                            try {
+                                val r = unzip(zUri, zRoot, zTree)
+                                runOnUiThread { result.success(hashMapOf("count" to r.first, "folder" to r.second)) }
+                            } catch (e: Throwable) {
+                                runOnUiThread { result.error("ERR", e.message ?: e.toString(), null) }
+                            }
+                        }.start()
+                    }
                     "pickFolder" -> {
                         pendingPick?.success(null)
                         pendingPick = result
@@ -344,6 +372,175 @@ class MainActivity : FlutterFragmentActivity() {
             return
         }
         super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    // ---- Thumbnail (gambar / video) ----
+    private fun makeThumb(uri: Uri, mimeIn: String, name: String, size: Int): ByteArray? {
+        var mime = mimeIn
+        if (mime.isBlank() || mime == "application/octet-stream") {
+            mime = contentResolver.getType(uri) ?: guessMime(name)
+        }
+        val bmp: android.graphics.Bitmap? = when {
+            mime.startsWith("image/") -> {
+                val bounds = android.graphics.BitmapFactory.Options()
+                bounds.inJustDecodeBounds = true
+                contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= size && bounds.outHeight / (sample * 2) >= size) sample *= 2
+                val opts = android.graphics.BitmapFactory.Options()
+                opts.inSampleSize = sample
+                contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+            }
+            mime.startsWith("video/") -> {
+                val r = android.media.MediaMetadataRetriever()
+                try {
+                    r.setDataSource(this, uri)
+                    r.getFrameAtTime(1000000L) ?: r.getFrameAtTime(0L)
+                } finally {
+                    try { r.release() } catch (e: Exception) {}
+                }
+            }
+            else -> null
+        }
+        if (bmp == null) return null
+        val longest = maxOf(bmp.width, bmp.height)
+        val scale = size.toFloat() / longest
+        val thumb = if (scale < 1f) {
+            android.graphics.Bitmap.createScaledBitmap(
+                bmp, maxOf(1, (bmp.width * scale).toInt()), maxOf(1, (bmp.height * scale).toInt()), true
+            )
+        } else bmp
+        val bos = java.io.ByteArrayOutputStream()
+        thumb.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, bos)
+        return bos.toByteArray()
+    }
+
+    // ---- Ekstrak zip ----
+    private fun zipClean(s: String): String = s.filter { it >= ' ' && it != '/' && it != '\\' }.trim()
+
+    /** Pecah path entri zip jadi segmen aman; null bila mencurigakan (mis. "../" = zip-slip). */
+    private fun zipSegs(raw: String): List<String>? {
+        val parts = raw.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." }
+        if (parts.isEmpty() || parts.any { it == ".." }) return null
+        val segs = parts.map { zipClean(it) }
+        if (segs.any { it.isEmpty() }) return null
+        return segs
+    }
+
+    /** Ekstrak [zip] ke folder baru bernama [rootName] di folder tujuan. Mengembalikan (jumlah berkas, nama folder). */
+    private fun unzip(zip: Uri, rootName: String, tree: String): Pair<Int, String> {
+        val resolver = contentResolver
+        var root = zipClean(rootName)
+        if (root.isEmpty()) root = "zip"
+        val maxEntries = 50000
+        val maxBytes = 16L shl 30
+        var count = 0
+        var total = 0L
+
+        val treeUri: Uri? = if (tree.isNotEmpty()) Uri.parse(tree) else null
+        val treeParent: Uri? = treeUri?.let {
+            DocumentsContract.buildDocumentUriUsingTree(it, DocumentsContract.getTreeDocumentId(it))
+        }
+        val legacyRoot: File? = if (treeUri == null && Build.VERSION.SDK_INT < 29) {
+            val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            var d = File(dl, root)
+            var n = 1
+            while (d.exists()) {
+                d = File(dl, "$root ($n)")
+                n++
+            }
+            d.mkdirs()
+            root = d.name
+            d
+        } else null
+        val dirCache = HashMap<String, Uri>()
+
+        fun safDir(segs: List<String>): Uri {
+            var cur: Uri = treeParent ?: throw Exception("Folder tujuan tidak valid")
+            var key = ""
+            for (sg in segs) {
+                key += "/$sg"
+                val hit = dirCache[key]
+                if (hit != null) {
+                    cur = hit
+                    continue
+                }
+                val made = DocumentsContract.createDocument(resolver, cur, DocumentsContract.Document.MIME_TYPE_DIR, sg)
+                    ?: throw Exception("Tidak bisa membuat folder $sg")
+                dirCache[key] = made
+                cur = made
+            }
+            return cur
+        }
+
+        val raw = resolver.openInputStream(zip) ?: throw Exception("Tidak bisa membaca berkas zip")
+        try {
+            java.util.zip.ZipInputStream(java.io.BufferedInputStream(raw, 1 shl 16)).use { zin ->
+                val buf = ByteArray(1 shl 18)
+                while (true) {
+                    val e = zin.nextEntry ?: break
+                    if (e.isDirectory) continue
+                    val segs = zipSegs(e.name) ?: continue
+                    count++
+                    if (count > maxEntries) throw Exception("Isi zip terlalu banyak berkas")
+                    val fileName = segs.last()
+                    val dirs = segs.dropLast(1)
+                    val mime = guessMime(fileName)
+                    var pending: Uri? = null
+                    val out: java.io.OutputStream
+                    if (treeParent != null) {
+                        val dir = safDir(listOf(root) + dirs)
+                        val doc = DocumentsContract.createDocument(resolver, dir, mime, fileName)
+                            ?: throw Exception("Tidak bisa membuat $fileName")
+                        out = resolver.openOutputStream(doc, "w") ?: throw Exception("Tidak bisa menulis $fileName")
+                    } else if (legacyRoot != null) {
+                        val f = File(legacyRoot, segs.joinToString("/"))
+                        if (!f.canonicalPath.startsWith(legacyRoot.canonicalPath + File.separator)) continue
+                        f.parentFile?.mkdirs()
+                        out = f.outputStream()
+                    } else {
+                        val v = ContentValues()
+                        v.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                        v.put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                        v.put(
+                            MediaStore.MediaColumns.RELATIVE_PATH,
+                            Environment.DIRECTORY_DOWNLOADS + "/" + (listOf(root) + dirs).joinToString("/")
+                        )
+                        v.put(MediaStore.MediaColumns.IS_PENDING, 1)
+                        val u = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)
+                            ?: throw Exception("Gagal membuat $fileName")
+                        pending = u
+                        out = resolver.openOutputStream(u, "w") ?: throw Exception("Tidak bisa menulis $fileName")
+                    }
+                    try {
+                        out.use { o ->
+                            while (true) {
+                                val n = zin.read(buf)
+                                if (n < 0) break
+                                total += n
+                                if (total > maxBytes) throw Exception("Isi zip terlalu besar")
+                                o.write(buf, 0, n)
+                            }
+                        }
+                        val pu = pending
+                        if (pu != null) {
+                            val done = ContentValues()
+                            done.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                            resolver.update(pu, done, null, null)
+                        }
+                    } catch (x: Exception) {
+                        val pu = pending
+                        if (pu != null) {
+                            try { resolver.delete(pu, null, null) } catch (y: Exception) {}
+                        }
+                        throw x
+                    }
+                }
+            }
+        } catch (e: java.util.zip.ZipException) {
+            throw Exception("Zip rusak atau terenkripsi (kata sandi belum didukung)")
+        }
+        return Pair(count, root)
     }
 
     private fun guessMime(name: String): String {

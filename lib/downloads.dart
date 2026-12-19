@@ -341,6 +341,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
   String _sub(DlTask d) {
     switch (d.state) {
       case DlState.done:
+        if (d.extracting) return 'Mengekstrak…';
         return 'Selesai • ${_fmt(d.total > 0 ? d.total : d.bytes)} • ${_hhmm(d.time)}'
             '${d.folderName.isNotEmpty ? ' • ${d.folderName}' : ''}';
       case DlState.failed:
@@ -514,6 +515,23 @@ class _DownloadsPageState extends State<DownloadsPage> {
     }
   }
 
+  Future<void> _extract(DlTask d) async {
+    if (d.extracting) return;
+    _snack('Mengekstrak ${d.name}…');
+    try {
+      final r = await Downloader.i.unzip(d);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          content: Text('${r.count} berkas diekstrak ke folder "${r.folder}"'),
+          action: SnackBarAction(label: 'Buka folder', onPressed: () => Downloader.i.openFolder()),
+        ));
+    } catch (e) {
+      if (mounted) _snack('Gagal mengekstrak: $e');
+    }
+  }
+
   Future<void> _shareFile(DlTask d) async {
     if (!await Downloader.i.shareFile(d)) _snack('Tidak bisa membagikan file ini');
   }
@@ -543,15 +561,26 @@ class _DownloadsPageState extends State<DownloadsPage> {
   }
 
   // ---------- potongan UI ----------
-  Widget _leading(_Kind k, bool selected) {
+  Widget _leading(_Kind k, bool selected, DlTask d) {
+    final icon = Icon(selected ? Icons.check_circle_rounded : k.icon, color: selected ? null : k.color, size: 26);
     return Container(
       width: 46,
       height: 46,
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: selected ? Colors.transparent : k.color.withAlpha(34),
         borderRadius: BorderRadius.circular(14),
       ),
-      child: Icon(selected ? Icons.check_circle_rounded : k.icon, color: selected ? null : k.color, size: 26),
+      child: selected || d.state != DlState.done
+          ? icon
+          : FutureBuilder<Uint8List?>(
+              future: Downloader.i.thumb(d),
+              builder: (_, snap) {
+                final b = snap.data;
+                if (b == null) return icon;
+                return Image.memory(b, width: 46, height: 46, fit: BoxFit.cover, gaplessPlayback: true);
+              },
+            ),
     );
   }
 
@@ -588,6 +617,8 @@ class _DownloadsPageState extends State<DownloadsPage> {
         switch (v) {
           case 'open':
             await _open(d);
+          case 'extract':
+            await _extract(d);
           case 'share':
             await _shareFile(d);
           case 'sharelink':
@@ -605,8 +636,9 @@ class _DownloadsPageState extends State<DownloadsPage> {
             await _remove(d, withFile: true);
         }
       },
-      itemBuilder: (_) => const [
-        PopupMenuItem(value: 'open', child: Text('Buka')),
+      itemBuilder: (_) => [
+        const PopupMenuItem(value: 'open', child: Text('Buka')),
+        if (d.isZip) PopupMenuItem(value: 'extract', child: Text('Ekstrak di sini')),
         PopupMenuItem(value: 'share', child: Text('Bagikan file')),
         PopupMenuItem(value: 'sharelink', child: Text('Bagikan link')),
         PopupMenuItem(value: 'folder', child: Text('Buka folder Download')),
@@ -622,7 +654,10 @@ class _DownloadsPageState extends State<DownloadsPage> {
     final k = _kind(d.mime, d.name);
     final selected = _sel.contains(d.id);
     final isDone = d.state == DlState.done;
-    final showBar = d.state == DlState.running || d.state == DlState.paused || d.state == DlState.queued && d.bytes > 0;
+    final showBar = d.state == DlState.running ||
+        d.state == DlState.paused ||
+        d.state == DlState.queued && d.bytes > 0 ||
+        d.extracting;
     final sc = _stateColor(cs, d);
     final pct = d.progress == null ? null : (d.progress! * 100).round();
 
@@ -632,7 +667,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _leading(k, selected),
+            _leading(k, selected, d),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -665,7 +700,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
           ClipRRect(
             borderRadius: BorderRadius.circular(6),
             child: LinearProgressIndicator(
-              value: d.state == DlState.running && d.saving ? null : d.progress,
+              value: d.extracting || (d.state == DlState.running && d.saving) ? null : d.progress,
               minHeight: 6,
               color: sc,
               backgroundColor: sc.withAlpha(40),
@@ -687,7 +722,10 @@ class _DownloadsPageState extends State<DownloadsPage> {
         ],
         if (isDone && _sel.isEmpty) ...[
           const SizedBox(height: 10),
-          Row(
+          Wrap(
+            spacing: 6,
+            runSpacing: 2,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               FilledButton.tonalIcon(
                 onPressed: () => _open(d),
@@ -695,14 +733,19 @@ class _DownloadsPageState extends State<DownloadsPage> {
                 label: Text(d.isApk ? 'Instal' : 'Buka'),
                 style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
               ),
-              const SizedBox(width: 6),
               TextButton.icon(
                 onPressed: () => _shareFile(d),
                 icon: const Icon(Icons.share_rounded, size: 18),
                 label: const Text('Bagikan'),
                 style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
               ),
-              const Spacer(),
+              if (d.isZip)
+                TextButton.icon(
+                  onPressed: d.extracting ? null : () => _extract(d),
+                  icon: const Icon(Icons.unarchive_rounded, size: 18),
+                  label: const Text('Ekstrak'),
+                  style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                ),
               if (d.sha != null) _chip(cs, Icons.verified_outlined, 'SHA-256'),
             ],
           ),

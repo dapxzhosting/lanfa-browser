@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show min;
-import 'dart:typed_data' show BytesBuilder;
+import 'dart:typed_data' show BytesBuilder, Uint8List;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -72,6 +72,7 @@ class DlTask {
   bool autoPaused = false; // dijeda otomatis (offline / Wi-Fi / jadwal)
   bool force = false; // abaikan jadwal & syarat jaringan
   String? note; // keterangan sementara (mis. memverifikasi)
+  bool extracting = false; // sedang mengekstrak zip
 
   DlTask({
     required this.id,
@@ -97,6 +98,7 @@ class DlTask {
         segs = segs ?? <DlSeg>[];
 
   bool get active => state == DlState.running || state == DlState.queued;
+  bool get isZip => name.toLowerCase().endsWith('.zip');
   bool get isApk => name.toLowerCase().endsWith('.apk') || mime == 'application/vnd.android.package-archive';
   bool get canResume => state == DlState.paused || state == DlState.failed;
   double? get progress => total > 0 ? (bytes / total).clamp(0.0, 1.0).toDouble() : null;
@@ -589,6 +591,67 @@ class Downloader extends ChangeNotifier {
       if (t.state == DlState.done && t.name.toLowerCase() == n) return t;
     }
     return null;
+  }
+
+
+  // ---------- Thumbnail & ekstrak zip ----------
+  final Map<String, Uint8List?> _thumbs = {};
+  final Map<String, Future<Uint8List?>> _thumbBusy = {};
+  Future<void> _thumbGate = Future<void>.value();
+
+  static bool _thumbable(DlTask t) {
+    final n = t.name.toLowerCase();
+    return t.mime.startsWith('image/') ||
+        t.mime.startsWith('video/') ||
+        RegExp(r'\.(jpe?g|png|gif|webp|bmp|heic|mp4|mkv|webm|avi|mov|3gp)$').hasMatch(n);
+  }
+
+  /// Thumbnail JPEG kecil untuk berkas gambar/video yang sudah selesai (null = pakai ikon).
+  Future<Uint8List?> thumb(DlTask t) {
+    final uri = t.outUri;
+    if (t.state != DlState.done || uri == null || !_thumbable(t)) return Future<Uint8List?>.value(null);
+    if (_thumbs.containsKey(uri)) return Future<Uint8List?>.value(_thumbs[uri]);
+    return _thumbBusy[uri] ??= _loadThumb(t, uri);
+  }
+
+  Future<Uint8List?> _loadThumb(DlTask t, String uri) async {
+    final prev = _thumbGate; // satu per satu agar UI tetap mulus
+    final gate = Completer<void>();
+    _thumbGate = gate.future;
+    Uint8List? out;
+    try {
+      await prev;
+      out = await _ch.invokeMethod<Uint8List>('thumb', {'uri': uri, 'mime': t.mime, 'name': t.name, 'size': 160});
+    } catch (_) {
+      out = null; // build lama tanpa fitur ini / gagal: tampilkan ikon
+    } finally {
+      gate.complete();
+      _thumbBusy.remove(uri);
+    }
+    if (_thumbs.length >= 150) _thumbs.remove(_thumbs.keys.first);
+    _thumbs[uri] = out;
+    return out;
+  }
+
+  /// Ekstrak zip yang sudah selesai ke folder baru di samping berkasnya.
+  /// Melempar String berisi pesan bila gagal.
+  Future<({int count, String folder})> unzip(DlTask t) async {
+    final uri = t.outUri;
+    if (uri == null || t.extracting) throw 'Tidak bisa mengekstrak berkas ini';
+    t.extracting = true;
+    notifyListeners();
+    try {
+      final base = t.name.replaceFirst(RegExp(r'\.zip$', caseSensitive: false), '');
+      final r = await _ch.invokeMethod<Map<Object?, Object?>>('unzip', {'uri': uri, 'root': base, 'tree': t.folder});
+      return (count: ((r?['count'] ?? 0) as num).toInt(), folder: (r?['folder'] ?? base) as String);
+    } on PlatformException catch (e) {
+      throw e.message ?? 'Gagal mengekstrak';
+    } on MissingPluginException {
+      throw 'Fitur ini belum aktif di build ini (jalankan tool/apply_native.sh)';
+    } finally {
+      t.extracting = false;
+      notifyListeners();
+    }
   }
 
   Future<bool> shareFile(DlTask t) async {
