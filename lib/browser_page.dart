@@ -313,7 +313,10 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       url: url ?? ((incognito || Store.homepage.isEmpty) ? null : Store.homepage),
       incognito: incognito,
     );
-    if (_tabs.isNotEmpty) tab.capture();
+    if (_tabs.isNotEmpty) {
+      tab.lastUsed = DateTime.now();
+      tab.capture();
+    }
     setState(() {
       _tabs.add(t);
       _current = _tabs.length - 1;
@@ -324,9 +327,9 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
   }
 
   /// Dipanggil WebView saat halaman membuka popup (window.open / login Google).
-  BrowserTab? _onPopup(int windowId, String? url) {
+  BrowserTab? _onPopup(int windowId, String? url, BrowserTab opener) {
     if (!mounted) return null;
-    final t = _mk(windowId: windowId, incognito: _tabs.isNotEmpty && tab.incognito);
+    final t = _mk(windowId: windowId, incognito: opener.incognito);
     if (_tabs.isNotEmpty) tab.capture();
     setState(() {
       _tabs.add(t);
@@ -344,6 +347,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
   }
 
   void _select(int i) {
+    tab.lastUsed = DateTime.now(); // tab yang ditinggalkan = baru saja dipakai
     tab.capture();
     setState(() => _current = i);
     tab.ensureLoaded();
@@ -1285,7 +1289,8 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     final inc = t.incognito;
     final bg = inc ? _incognitoBg : cs.surfaceContainerHigh;
     final fg = inc ? Colors.white : cs.onSurface;
-    final secure = t.url.startsWith('https://');
+    final certBad = t.warn != null || SecGuard.sslAllowed.contains((Uri.tryParse(t.url)?.host ?? '').toLowerCase());
+    final secure = t.url.startsWith('https://') && !certBad;
     final marked = !t.isHome && Store.isBookmarked(t.url);
     final typing = _addrFocus.hasFocus;
 

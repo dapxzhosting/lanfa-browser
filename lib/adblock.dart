@@ -47,8 +47,8 @@ const _builtinHosts = <String>[
 const _baseSelectors = <String>[
   '.adsbygoogle', 'ins.adsbygoogle', '[id^=google_ads]',
   'iframe[src*=doubleclick]', 'iframe[src*=googlesyndication]',
-  '[aria-label=Advertisement]', '[class*=ad-banner]', '[class*=adbox]',
-  '[id*=ad-container]', '[data-ad-slot]',
+  '[aria-label=Advertisement]', '[class^=ad-banner]', '[class*=" ad-banner"]',
+  '[class^=adbox]', '[class*=" adbox"]', '[id^=ad-container]', '[data-ad-slot]',
 ];
 
 final _hostRe = RegExp(r'^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$');

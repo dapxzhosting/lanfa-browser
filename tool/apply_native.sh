@@ -46,7 +46,7 @@ fi
 
 # Service foreground untuk unduhan di latar belakang
 grep -q 'DownloadService' "$M" || \
-  sed -i 's#</application>#    <service android:name=".DownloadService" android:exported="false" android:foregroundServiceType="dataSync"/>\n    </application>#' "$M"
+  sed -i 's#</application>#    <service android:name=".DownloadService" android:stopWithTask="true" android:exported="false" android:foregroundServiceType="dataSync"/>\n    </application>#' "$M"
 
 # Putar media di latar belakang (service foreground tipe mediaPlayback)
 grep -q 'MediaService' "$M" || \

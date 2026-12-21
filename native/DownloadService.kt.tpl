@@ -94,6 +94,14 @@ class DownloadService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // App di-swipe dari recents: mesin Dart sudah mati, jangan sisakan notifikasi yatim.
+        running = false
+        stopForeground(true)
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         running = false
         super.onDestroy()

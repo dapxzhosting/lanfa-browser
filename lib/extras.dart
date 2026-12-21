@@ -106,7 +106,7 @@ class CookieShield {
   /// Hanya menyembunyikan (tidak menekan tombol apa pun), sehingga situs
   /// menganggap tidak ada persetujuan yang diberikan.
   static final String js = '''(function(){try{
-var sel=${jsonEncode(_sel.join(','))};
+var sel=${jsonEncode(_sel.map((s) => s.startsWith('[') ? '$s:not(html):not(body)' : s).join(','))};
 if(!document.getElementById("lanfa-cookie")){
 var st=document.createElement("style");st.id="lanfa-cookie";
 st.textContent=sel+"{display:none!important}";

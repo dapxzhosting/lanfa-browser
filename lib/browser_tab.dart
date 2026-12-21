@@ -93,7 +93,7 @@ class BrowserTab {
   final void Function(BrowserTab tab)? onLoaded;
   final void Function(Map<String, dynamic> info)? onContextMenu;
   final VoidCallback? onInspected;
-  final BrowserTab? Function(int windowId, String? url)? onPopup;
+  final BrowserTab? Function(int windowId, String? url, BrowserTab opener)? onPopup;
   final void Function(BrowserTab tab)? onCloseRequest;
   final void Function(BrowserTab tab, Map<String, dynamic> m)? onPassword;
   final Future<List<PermissionResourceType>> Function(
@@ -346,6 +346,7 @@ class BrowserTab {
         url = u?.toString() ?? url;
         // Jika WebView dibuat ulang, muat halaman terakhir, bukan URL pertama tab.
         if (windowId == null && url.startsWith('http')) _startUrl = url;
+        lastUsed = DateTime.now();
         loading = false;
         progressN.value = 100;
         title = (await c.getTitle()) ?? url;
@@ -463,7 +464,7 @@ class BrowserTab {
           onChanged();
           return false;
         }
-        final child = onPopup?.call(a.windowId, a.request.url?.toString());
+        final child = onPopup?.call(a.windowId, a.request.url?.toString(), this);
         return child != null;
       },
       onCloseWindow: (c) => onCloseRequest?.call(this),
@@ -577,7 +578,11 @@ class BrowserTab {
       _noCache = false;
       unawaited(ctrl?.setSettings(settings: _settings()) ?? Future<void>.value());
     }
-    if (ExtraPrefs.cookieShield) unawaited(runScript(CookieShield.js));
+    if (ExtraPrefs.cookieShield) {
+      unawaited(runScript(CookieShield.js));
+    } else {
+      unawaited(runScript('var e=document.getElementById("lanfa-cookie");if(e)e.remove();'));
+    }
     unawaited(_applySite());
     unawaited(collectTrackers());
     Future.delayed(const Duration(milliseconds: 2500), collectTrackers);
