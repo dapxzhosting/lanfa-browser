@@ -344,6 +344,8 @@ class BrowserTab {
       onLoadStop: (c, u) async {
         _ptr?.endRefreshing();
         url = u?.toString() ?? url;
+        // Jika WebView dibuat ulang, muat halaman terakhir, bukan URL pertama tab.
+        if (windowId == null && url.startsWith('http')) _startUrl = url;
         loading = false;
         progressN.value = 100;
         title = (await c.getTitle()) ?? url;
@@ -737,6 +739,12 @@ class BrowserTab {
   Future<void> reloadPage() async {
     hasError = false;
     onChanged();
+    // contentBlockers/UA/zoom hanya berlaku lewat setSettings, jadi terapkan ulang dulu.
+    try {
+      await ctrl?.setSettings(settings: _settings());
+    } catch (e, s) {
+      logErr(e, s);
+    }
     await ctrl?.reload();
   }
 

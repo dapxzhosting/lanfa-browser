@@ -1115,8 +1115,13 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
                             child: IndexedStack(
                               index: _current,
                               children: [
+                                // Key per tab: tanpa ini, menutup tab di tengah menggeser posisi dan
+                                // semua WebView sesudahnya dibuat ulang (kembali ke URL awal).
                                 for (final x in _tabs)
-                                  (x.live || identical(x, t)) ? _body(x) : const SizedBox.shrink(),
+                                  KeyedSubtree(
+                                    key: ObjectKey(x),
+                                    child: (x.live || identical(x, t)) ? _body(x) : const SizedBox.shrink(),
+                                  ),
                               ],
                             ),
                           ),
@@ -2157,9 +2162,9 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
               Store.setWebDark(!Store.webDark);
               if (inPage) t.reloadPage();
             }, active: Store.webDark),
-            _Act(Icons.shield_outlined, 'Blokir iklan', () {
+            _Act(Icons.shield_outlined, 'Blokir iklan', () async {
               Store.setAdBlock(!Store.adBlock);
-              if (Store.adBlock) AdBlock.ensureLists();
+              if (Store.adBlock) await AdBlock.ensureLists();
               if (inPage) t.reloadPage();
             }, active: Store.adBlock),
             _Act(Icons.translate_rounded, translated ? 'Tampilkan asli' : 'Terjemahkan', _translate,

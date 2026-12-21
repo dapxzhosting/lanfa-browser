@@ -370,10 +370,10 @@ Future<void> showSiteInfo(
                           Align(
                             alignment: Alignment.centerRight,
                             child: TextButton(
-                              onPressed: () {
+                              onPressed: () async {
                                 Store.setAdBlock(true);
-                                AdBlock.ensureLists();
-                                Navigator.pop(ctx);
+                                await AdBlock.ensureLists();
+                                if (ctx.mounted) Navigator.pop(ctx);
                                 t.reloadPage();
                                 onChanged();
                               },
