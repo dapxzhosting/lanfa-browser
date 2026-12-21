@@ -441,6 +441,21 @@ class MainActivity : FlutterFragmentActivity() {
         val treeParent: Uri? = treeUri?.let {
             DocumentsContract.buildDocumentUriUsingTree(it, DocumentsContract.getTreeDocumentId(it))
         }
+        // Android 10+: MediaStore menggabungkan ke folder lama; pilih nama folder yang belum dipakai.
+        if (treeUri == null && Build.VERSION.SDK_INT >= 29) {
+            fun taken(nm: String): Boolean = try {
+                resolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
+                    arrayOf(Environment.DIRECTORY_DOWNLOADS + "/" + nm + "/%"), null
+                )?.use { it.moveToFirst() } ?: false
+            } catch (e: Exception) { false }
+            var cand = root
+            var k = 1
+            while (taken(cand)) { cand = "$root ($k)"; k++ }
+            root = cand
+        }
         val legacyRoot: File? = if (treeUri == null && Build.VERSION.SDK_INT < 29) {
             val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             var d = File(dl, root)
@@ -454,6 +469,11 @@ class MainActivity : FlutterFragmentActivity() {
             d
         } else null
         val dirCache = HashMap<String, Uri>()
+        var shown = root
+        fun displayName(u: Uri): String? = try {
+            resolver.query(u, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        } catch (e: Exception) { null }
 
         fun safDir(segs: List<String>): Uri {
             var cur: Uri = treeParent ?: throw Exception("Folder tujuan tidak valid")
@@ -468,6 +488,7 @@ class MainActivity : FlutterFragmentActivity() {
                 val made = DocumentsContract.createDocument(resolver, cur, DocumentsContract.Document.MIME_TYPE_DIR, sg)
                     ?: throw Exception("Tidak bisa membuat folder $sg")
                 dirCache[key] = made
+                if (key == "/$root") shown = displayName(made) ?: root
                 cur = made
             }
             return cur
@@ -540,7 +561,7 @@ class MainActivity : FlutterFragmentActivity() {
         } catch (e: java.util.zip.ZipException) {
             throw Exception("Zip rusak atau terenkripsi (kata sandi belum didukung)")
         }
-        return Pair(count, root)
+        return Pair(count, shown)
     }
 
     private fun guessMime(name: String): String {
@@ -574,8 +595,14 @@ class MainActivity : FlutterFragmentActivity() {
             val parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
             val doc = DocumentsContract.createDocument(resolver, parent, mime, name)
                 ?: throw Exception("Tidak bisa membuat file di folder tujuan")
-            val out = resolver.openOutputStream(doc, "w") ?: throw Exception("Tidak bisa menulis ke folder tujuan")
-            copyBig(src, out)
+            try {
+                val out = resolver.openOutputStream(doc, "w") ?: throw Exception("Tidak bisa menulis ke folder tujuan")
+                copyBig(src, out)
+            } catch (e: Exception) {
+                // Jangan tinggalkan file setengah jadi; "Lanjut" akan membuat salinan baru.
+                try { DocumentsContract.deleteDocument(resolver, doc) } catch (x: Exception) {}
+                throw e
+            }
             return doc.toString()
         }
 
@@ -613,7 +640,12 @@ class MainActivity : FlutterFragmentActivity() {
                 n++
             }
         }
-        copyBig(src, f.outputStream())
+        try {
+            copyBig(src, f.outputStream())
+        } catch (e: Exception) {
+            try { f.delete() } catch (x: Exception) {}
+            throw e
+        }
         try {
             @Suppress("DEPRECATION")
             val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager

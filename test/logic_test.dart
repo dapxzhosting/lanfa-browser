@@ -124,6 +124,19 @@ void errorTests() {
     test('alamat biasa tetap', () {
       expect(BrowserTab.resolve('contoh.com'), 'https://contoh.com');
     });
+    test('localhost dan IP lokal memakai http', () {
+      expect(BrowserTab.resolve('localhost:3000'), 'http://localhost:3000');
+      expect(BrowserTab.resolve('192.168.1.5:8080'), 'http://192.168.1.5:8080');
+      expect(BrowserTab.resolve('8.8.8.8'), 'https://8.8.8.8');
+    });
+    test('nama berkas dan angka bukan alamat', () {
+      expect(BrowserTab.isSearch('file.txt'), isTrue);
+      expect(BrowserTab.isSearch('3.14'), isTrue);
+      expect(BrowserTab.isSearch('laporan.pdf'), isTrue);
+    });
+    test('javascript:// tidak dijalankan, dijadikan pencarian', () {
+      expect(BrowserTab.isSearch('javascript://%0Aalert(1)'), isTrue);
+    });
   });
 }
 

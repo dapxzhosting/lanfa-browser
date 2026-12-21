@@ -695,7 +695,9 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     _addrFocus.unfocus();
     final v = await scanQr(context);
     if (v == null || !mounted) return;
-    final isUrl = RegExp(r'^https?://', caseSensitive: false).hasMatch(v);
+    final hasScheme = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(v);
+    final isUrl = RegExp(r'^https?://', caseSensitive: false).hasMatch(v) ||
+        (!hasScheme && !BrowserTab.isSearch(v));
     final ok = await confirm(
       context,
       title: isUrl ? 'Buka tautan dari QR?' : 'Cari teks dari QR?',
@@ -703,7 +705,8 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       confirmText: isUrl ? 'Buka' : 'Cari',
     );
     if (!ok || !mounted) return;
-    tab.open(v);
+    // Skema selain http(s) (file://, intent://, javascript://) tidak dibuka dari QR.
+    tab.open(isUrl ? v : Store.engineUrl + Uri.encodeQueryComponent(v));
   }
 
   Future<void> _onBack() async {
@@ -2161,7 +2164,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
             if (mounted) setState(() {});
           }, active: marked, enabled: inPage),
             _Act(Icons.find_in_page_outlined, 'Cari di halaman', _openFind, enabled: inPage),
-            _Act(Icons.desktop_windows_outlined, 'Mode desktop', () => t.setDesktop(!t.desktop),
+            _Act(Icons.desktop_windows_outlined, 'Mode desktop', () => t.toggleDesktop(),
                 active: t.desktop),
             _Act(Icons.contrast, 'Web gelap', () {
               Store.setWebDark(!Store.webDark);

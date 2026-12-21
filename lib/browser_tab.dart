@@ -204,18 +204,57 @@ class BrowserTab {
   static String resolve(String input) {
     final t = input.trim();
     if (t.isEmpty) return t;
-    if (RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(t)) return t;
+    final sch = RegExp(r'^([a-zA-Z][a-zA-Z0-9+.-]*)://').firstMatch(t);
+    if (sch != null) {
+      final s = sch.group(1)!.toLowerCase();
+      // javascript:// dan sejenisnya tidak boleh dijalankan dari address bar / QR.
+      if (s == 'javascript' || s == 'vbscript') {
+        return Store.engineUrl + Uri.encodeQueryComponent(t);
+      }
+      return t;
+    }
     // Salah ketik umum: "contoh,com" -> "contoh.com"
     final typo = RegExp(
       r'^([a-z0-9-]+(?:\.[a-z0-9-]+)*),(com|net|org|id|io|me|app|dev|xyz|info|tv|co\.id|my\.id|go\.id|ac\.id)$',
       caseSensitive: false,
     ).firstMatch(t);
     if (typo != null) return 'https://${typo.group(1)}.${typo.group(2)}';
-    final looksLikeHost = !t.contains(' ') &&
-        (t.contains('.') || t.startsWith('localhost')) &&
-        !t.endsWith('.');
-    if (looksLikeHost) return 'https://$t';
+    if (_hostLike(t)) return '${_isLocalAuth(t) ? 'http' : 'https'}://$t';
     return Store.engineUrl + Uri.encodeQueryComponent(t);
+  }
+
+  static const _fileExt = <String>{
+    'txt', 'pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'zip', 'rar', 'doc', 'docx',
+    'xls', 'xlsx', 'ppt', 'pptx', 'mp3', 'mp4', 'mkv', 'apk', 'exe', 'js', 'json', 'csv',
+  };
+
+  static String _authority(String t) =>
+      t.split(RegExp(r'[/?#]')).first.replaceFirst(RegExp(r':\d{1,5}$'), '');
+
+  /// Teks yang tampak seperti alamat (domain, IPv4, localhost), bukan "file.txt" atau "3.14".
+  static bool _hostLike(String t) {
+    if (t.contains(' ') || t.endsWith('.')) return false;
+    final a = _authority(t);
+    if (a.isEmpty) return false;
+    if (a.toLowerCase() == 'localhost') return true;
+    if (RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(a)) return true;
+    final labels = a.split('.');
+    if (labels.length < 2 || labels.any((l) => l.isEmpty)) return false;
+    final tld = labels.last.toLowerCase();
+    if (_fileExt.contains(tld)) return false;
+    return RegExp(r'^[a-z]{2,24}$').hasMatch(tld) ||
+        tld.startsWith('xn--') ||
+        RegExp(r'^[^\x00-\x7F]+$').hasMatch(tld);
+  }
+
+  /// localhost / jaringan lokal biasanya hanya melayani http.
+  static bool _isLocalAuth(String t) {
+    final a = _authority(t).toLowerCase();
+    if (a == 'localhost' || a.endsWith('.local') || a.endsWith('.localhost')) return true;
+    final m = RegExp(r'^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$').firstMatch(a);
+    if (m == null) return false;
+    final x = int.parse(m.group(1)!), y = int.parse(m.group(2)!);
+    return x == 10 || x == 127 || (x == 192 && y == 168) || (x == 172 && y >= 16 && y <= 31);
   }
 
   static bool isSearch(String input) => resolve(input).startsWith(Store.engineUrl);
@@ -766,6 +805,19 @@ class BrowserTab {
   }
 
   // ---------- User-Agent ----------
+  /// Tombol menu: jika situs punya pengaturan desktop sendiri, ikut diperbarui
+  /// supaya tidak langsung dibalikkan oleh _applySite().
+  Future<void> toggleDesktop() async {
+    final h = hostOf(url);
+    final p = SitePrefs.get(h);
+    if (p.desktop != null) {
+      p.desktop = desktop ? 0 : 1;
+      SitePrefs.save(h, p);
+    }
+    _siteUA = false;
+    await setDesktop(!desktop);
+  }
+
   Future<void> setDesktop(bool v) => setUA(v ? 'Desktop Chrome' : 'Default', v ? kDesktopUA : null);
 
   Future<void> setUA(String name, String? ua) async {
