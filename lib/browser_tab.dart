@@ -12,6 +12,7 @@ import 'extensions.dart' hide UserScript;
 import 'extras.dart';
 import 'lx_js.dart';
 import 'private_session.dart';
+import 'privacy_stats.dart';
 import 'security_store.dart';
 import 'store.dart';
 import 'log.dart';
@@ -137,6 +138,7 @@ class BrowserTab {
   int trackers = 0; // domain pelacak/iklan terdeteksi di halaman ini
   List<String> trackerHosts = [];
   int _trkCounted = 0;
+  final Set<String> _seenBad = <String>{};
   String? _httpsUpgradedTo;
   String? _httpsOrigUrl;
   bool _siteUA = false;
@@ -361,6 +363,7 @@ class BrowserTab {
         trackers = 0;
         trackerHosts = [];
         _trkCounted = 0;
+        _seenBad.clear();
         final w = SecGuard.check(url);
         if (w != null) {
           c.stopLoading();
@@ -678,8 +681,10 @@ class BrowserTab {
         onChanged();
       }
       if (Store.adBlock && bad.length > _trkCounted) {
+        final fresh = bad.where(_seenBad.add).toList();
         SecPrefs.addTrackers(bad.length - _trkCounted);
         _trkCounted = bad.length;
+        PrivacyStats.record(site: incognito ? '' : hostOf(url), hosts: fresh);
       }
     } catch (e, s) { logErr(e, s); }
   }

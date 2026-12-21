@@ -7,6 +7,8 @@ import 'applock.dart';
 import 'browser_tab.dart';
 import 'security_store.dart';
 import 'store.dart';
+import 'password_tools.dart';
+import 'privacy_stats.dart';
 import 'ui.dart';
 import 'widgets.dart';
 
@@ -520,6 +522,20 @@ class _PasswordsPageState extends State<PasswordsPage> {
     });
   }
 
+  Future<void> _menu(String v) async {
+    if (v == 'audit') {
+      final c = await Navigator.push<Cred>(
+          context, MaterialPageRoute(builder: (_) => PasswordAuditPage(all: _all)));
+      if (c != null && mounted) _edit(c);
+    } else if (v == 'export') {
+      await PasswordTools.exportCsv(context);
+    } else if (v == 'import') {
+      final msg = await PasswordTools.importDialog(context);
+      await _reload();
+      if (msg != null) _snack(msg);
+    }
+  }
+
   Future<void> _edit([Cred? c]) async {
     final host = TextEditingController(text: c?.host ?? '');
     final user = TextEditingController(text: c?.user ?? '');
@@ -673,7 +689,20 @@ class _PasswordsPageState extends State<PasswordsPage> {
         .where((c) => _q.isEmpty || c.host.contains(_q) || c.user.toLowerCase().contains(_q))
         .toList();
     return Scaffold(
-      appBar: AppBar(title: const Text('Kata sandi')),
+      appBar: AppBar(
+        title: const Text('Kata sandi'),
+        actions: [
+          if (_ready)
+            PopupMenuButton<String>(
+              onSelected: _menu,
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'audit', child: Text('Audit kata sandi')),
+                PopupMenuItem(value: 'export', child: Text('Ekspor CSV')),
+                PopupMenuItem(value: 'import', child: Text('Impor CSV')),
+              ],
+            ),
+        ],
+      ),
       floatingActionButton:
           _ready ? FloatingActionButton(onPressed: () => _edit(), child: const Icon(Icons.add_rounded)) : null,
       body: !_ready
@@ -877,9 +906,10 @@ class SecuritySettings {
       ListTile(
         leading: const Icon(Icons.shield_outlined),
         title: Text('Pelacak & iklan diblokir: ${SecPrefs.trackerTotal}'),
-        subtitle: const Text('Dihitung per domain saat blokir iklan aktif • ketuk untuk reset'),
-        onTap: () {
-          SecPrefs.resetTrackers();
+        subtitle: const Text('Dihitung per domain saat blokir iklan aktif • ketuk untuk dasbor privasi'),
+        onTap: () async {
+          await Navigator.push(
+              context, MaterialPageRoute(builder: (_) => const PrivacyDashboardPage()));
           refresh();
         },
       ),

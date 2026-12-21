@@ -5,6 +5,8 @@ import 'package:lanfa_browser/browser_tab.dart';
 import 'package:lanfa_browser/diagnose.dart';
 import 'package:lanfa_browser/error_page.dart';
 import 'package:lanfa_browser/extras.dart';
+import 'package:lanfa_browser/password_tools.dart';
+import 'package:lanfa_browser/security_store.dart';
 import 'package:lanfa_browser/smart.dart';
 
 void main() {
@@ -136,6 +138,40 @@ void errorTests() {
     });
     test('javascript:// tidak dijalankan, dijadikan pencarian', () {
       expect(BrowserTab.isSearch('javascript://%0Aalert(1)'), isTrue);
+    });
+  });
+
+  group('PasswordTools', () {
+    test('parseCsv format Chrome dengan tanda kutip dan koma', () {
+      const csv = 'name,url,username,password,note\r\n'
+          'Contoh,https://www.contoh.com/login,dap,"p,a""ss",\r\n'
+          'Kosong,https://kosong.com,dap,,\r\n';
+      final l = PasswordTools.parseCsv(csv);
+      expect(l.length, 1);
+      expect(l.first.host, 'contoh.com');
+      expect(l.first.user, 'dap');
+      expect(l.first.pass, 'p,a"ss');
+    });
+    test('toCsv lalu parseCsv kembali sama', () {
+      final src = [Cred('a.com', 'u1', 'x,y"z'), Cred('b.org', 'u2', 'pass1234')];
+      final back = PasswordTools.parseCsv(PasswordTools.toCsv(src));
+      expect(back.map((c) => '${c.host}|${c.user}|${c.pass}'),
+          src.map((c) => '${c.host}|${c.user}|${c.pass}'));
+    });
+    test('kolom tidak dikenali melempar FormatException', () {
+      expect(() => PasswordTools.parseCsv('a,b\n1,2\n'), throwsFormatException);
+    });
+    test('audit mendeteksi sandi dipakai ulang dan lemah', () {
+      final a = PasswordTools.audit([
+        Cred('a.com', 'u', 'SamaSama123!'),
+        Cred('b.com', 'u', 'SamaSama123!'),
+        Cred('c.com', 'u', '12345678'),
+        Cred('d.com', 'u', 'K0mbinasi-Unik-77'),
+      ]);
+      expect(a.reused.length, 1);
+      expect(a.reused.first.length, 2);
+      expect(a.weak.map((c) => c.host), ['c.com']);
+      expect(a.score, 25);
     });
   });
 }

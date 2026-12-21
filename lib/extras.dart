@@ -264,7 +264,7 @@ class Backup {
     'bookmarks', 'history', // ditangani terpisah
     'tabs', 'tabIndex', 'x_tab_last', 'daily_tabgroups', 'daily_closed', // sesi tab
     'dl_tasks', 'dlfolder', 'dlfoldername', 'offline_items', // spesifik perangkat
-    'usbdebug', 'priv_hosts',
+    'usbdebug', 'priv_hosts', 'priv_stats_v1',
   };
 
   /// Membuat JSON cadangan. Kata sandi tersimpan TIDAK ikut (ada di Keystore).

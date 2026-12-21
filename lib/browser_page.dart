@@ -43,7 +43,8 @@ class _Sug {
   final String title;
   final String sub;
   final String target;
-  const _Sug(this.icon, this.title, this.sub, this.target);
+  final int? tab; // jika diisi: pindah ke tab ini, bukan membuka alamat
+  const _Sug(this.icon, this.title, this.sub, this.target, [this.tab]);
 }
 
 class _Act {
@@ -1455,16 +1456,45 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
           : _Sug(Icons.language_rounded, q, 'Buka alamat', q),
     ];
     final seen = <String>{};
+    // Tab yang sedang terbuka (hanya yang sejenis privasinya dengan tab aktif).
+    if (ql.isNotEmpty) {
+      for (var i = 0; i < _tabs.length && list.length < 3; i++) {
+        final x = _tabs[i];
+        if (i == _current || x.isHome || x.incognito != tab.incognito) continue;
+        if (!(x.url.toLowerCase().contains(ql) || x.title.toLowerCase().contains(ql))) continue;
+        list.add(_Sug(Icons.tab_rounded, x.title.isEmpty ? x.url : x.title, 'Pindah ke tab', x.url, i));
+      }
+    }
     final pool = <(Entry, bool)>[
       for (final e in Store.bookmarks) (e, true),
       for (final e in Store.history) (e, false),
     ];
+    // Urutkan: domain diawali ketikan > domain memuat > judul > URL. Sama rata: bookmark dulu.
+    final ranked = <(int, int, Entry, bool)>[];
+    var order = 0;
     for (final p in pool) {
       final e = p.$1;
+      final h = e.host.toLowerCase();
+      int r;
+      if (h.startsWith(ql) || h.startsWith('www.$ql')) {
+        r = 0;
+      } else if (h.contains(ql)) {
+        r = 1;
+      } else if (e.title.toLowerCase().contains(ql)) {
+        r = 2;
+      } else if (e.url.toLowerCase().contains(ql)) {
+        r = 3;
+      } else {
+        continue;
+      }
+      ranked.add((r, order++, e, p.$2));
+    }
+    ranked.sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2));
+    for (final p in ranked) {
       if (list.length >= 7) break;
-      if (!(e.url.toLowerCase().contains(ql) || e.title.toLowerCase().contains(ql))) continue;
+      final e = p.$3;
       if (!seen.add(e.url)) continue;
-      list.add(_Sug(p.$2 ? Icons.star_rounded : Icons.history_rounded,
+      list.add(_Sug(p.$4 ? Icons.star_rounded : Icons.history_rounded,
           e.title.isEmpty ? e.url : e.title, e.host, e.url));
     }
     return Material(
@@ -1477,14 +1507,24 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
               leading: Icon(s.icon, color: cs.onSurfaceVariant),
               title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
               subtitle: Text(s.sub, maxLines: 1, overflow: TextOverflow.ellipsis),
-              trailing: IconButton(
-                icon: const Icon(Icons.north_west_rounded, size: 18),
-                onPressed: () {
-                  _addr.text = s.target;
-                  _addr.selection = TextSelection.collapsed(offset: s.target.length);
-                },
-              ),
-              onTap: () => _submit(s.target),
+              trailing: s.tab != null
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.north_west_rounded, size: 18),
+                      onPressed: () {
+                        _addr.text = s.target;
+                        _addr.selection = TextSelection.collapsed(offset: s.target.length);
+                      },
+                    ),
+              onTap: () {
+                final ti = s.tab;
+                if (ti != null && ti < _tabs.length) {
+                  _addrFocus.unfocus();
+                  _select(ti);
+                } else {
+                  _submit(s.target);
+                }
+              },
             ),
         ],
       ),
