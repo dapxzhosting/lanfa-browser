@@ -11,6 +11,7 @@ import 'daily_prefs.dart';
 import 'extensions.dart' hide UserScript;
 import 'extras.dart';
 import 'lx_js.dart';
+import 'private_session.dart';
 import 'security_store.dart';
 import 'store.dart';
 import 'log.dart';
@@ -315,6 +316,7 @@ class BrowserTab {
       },
       onLoadStart: (c, u) {
         url = u?.toString() ?? url;
+        if (incognito) unawaited(PrivateSession.note(hostOf(url)));
         warn = null;
         popupsBlocked = 0;
         trackers = 0;
@@ -674,6 +676,10 @@ class BrowserTab {
   Future<void> open(String input) async {
     var target = resolve(input);
     if (target.isEmpty) return;
+    // Tab privat: catat cookie lama host ini SEBELUM request pertama dikirim.
+    if (incognito) {
+      await PrivateSession.note(hostOf(target)).timeout(const Duration(seconds: 1), onTimeout: () {});
+    }
     final w = SecGuard.check(target);
     if (w != null) {
       warn = w;

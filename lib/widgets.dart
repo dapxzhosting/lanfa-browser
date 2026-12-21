@@ -312,8 +312,10 @@ class _HomeViewState extends State<HomeView> {
                   SizedBox(height: 8),
                   Text(
                     'Riwayat penelusuran dari tab ini tidak disimpan di Lanfa Browser. '
-                    'Cookie situs tetap dipakai bersama tab biasa, dan aktivitasmu '
-                    'masih bisa terlihat oleh situs, jaringan, atau penyedia internet.',
+                    'Cookie situs dipakai bersama tab biasa selama tab privat terbuka. Setelah '
+                    'tab privat terakhir ditutup, cookie yang dibuat sesi privat dihapus '
+                    '(cookie pihak ketiga dan localStorage tidak). Aktivitasmu masih bisa '
+                    'terlihat oleh situs, jaringan, atau penyedia internet.',
                     style: TextStyle(color: Colors.white70, height: 1.4),
                   ),
                 ],

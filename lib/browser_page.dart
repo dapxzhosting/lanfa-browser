@@ -33,6 +33,7 @@ import 'log.dart';
 import 'extras.dart';
 import 'error_page.dart';
 import 'secure_dns.dart';
+import 'private_session.dart';
 
 const _incognitoBg = Color(0xFF120C18);
 const _maxLiveTabs = 6;
@@ -185,6 +186,7 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       tab.ensureLoaded();
       _syncAddr();
     }
+    _schedulePurge(); // sisa sesi privat dari app yang mati mendadak
   }
 
   void _dnsNotice() {
@@ -275,7 +277,17 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
     }
   }
 
+  /// Bersihkan cookie sesi privat setelah tab privat terakhir ditutup.
+  void _schedulePurge() {
+    if (!PrivateSession.pending || _tabs.any((t) => t.incognito)) return;
+    Future.delayed(const Duration(milliseconds: 600), () {
+      if (_tabs.any((t) => t.incognito)) return;
+      PrivateSession.purge();
+    });
+  }
+
   void _persist() {
+    _schedulePurge();
     final list = _tabs.where((t) => !t.incognito && t.windowId == null).toList();
     if (list.isEmpty) {
       Store.saveTabs([], 0);
