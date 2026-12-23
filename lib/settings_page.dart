@@ -6,6 +6,7 @@ import 'download_settings_page.dart';
 import 'downloader.dart';
 import 'daily.dart';
 import 'extras_ui.dart';
+import 'onboarding.dart';
 import 'security_ui.dart';
 import 'store.dart';
 import 'ui.dart';
@@ -322,6 +323,12 @@ class _SettingsPageState extends State<SettingsPage> {
             _section('Keamanan & privasi', SecuritySettings.tiles(context, () => setState(() {}))),
             _section('Fitur tambahan', ExtraSettings.tiles(context, () => setState(() {}))),
             _section('Tentang', [
+              ListTile(
+                leading: const Icon(Icons.explore_outlined),
+                title: const Text('Lihat panduan'),
+                subtitle: const Text('Pengenalan singkat fitur utama'),
+                onTap: () => Onboarding.show(context, replay: true),
+              ),
               const ListTile(
                 leading: Icon(Icons.info_outline),
                 title: Text('Lanfa Browser 1.0.0'),

@@ -33,6 +33,7 @@ import 'log.dart';
 import 'extras.dart';
 import 'error_page.dart';
 import 'secure_dns.dart';
+import 'onboarding.dart';
 import 'private_session.dart';
 
 const _incognitoBg = Color(0xFF120C18);
@@ -188,6 +189,12 @@ class _BrowserPageState extends State<BrowserPage> with WidgetsBindingObserver {
       _syncAddr();
     }
     _schedulePurge(); // sisa sesi privat dari app yang mati mendadak
+    // Panduan singkat saat app pertama kali dibuka.
+    if (!Onboarding.seen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Onboarding.show(context);
+      });
+    }
   }
 
   void _dnsNotice() {
